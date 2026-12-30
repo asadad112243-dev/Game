@@ -4,6 +4,8 @@ const PEOPLE := ["casual-man","casual-woman","doctor","soldier"]
 # material colours from make_models.py, and what each is made of
 const TEXTURED := {"b07a4a":"wood", "a8503c":"brick", "b8664a":"brick", "7a4a6a":"brick", "9a4534":"brick", "e8dfcc":"stucco", "e6e0d0":"stucco", "d8d2c4":"stucco", "8c867c":"stucco", "6a6662":"stucco", "7c4638":"shingle", "4a5560":"shingle", "9a4a38":"shingle", "2f5f8a":"metal", "a8442f":"metal", "3f6f4a":"metal"}
 const SIGNS := [["SUNNY MART", Vector3(22, 3.7, -19.72), 0.0, 96], ["CORNER MARKET", Vector3(-20, 3.7, 8.72), PI, 80], ["SHOP 24/7", Vector3(-24, 3.3, -23.72), 0.0, 72], ["GAS & GO", Vector3(-20, 4.5, -11.42), 0.0, 68], ["CARGOLINE", Vector3(-19.66, 1.8, 27), PI / 2, 128], ["BLKU 2045", Vector3(-28, 2.3, 23.34), PI, 44], ["BLKU 7710", Vector3(-24.6, 2.3, 23.34), PI, 44], ["BLKU 9302", Vector3(-21.2, 2.3, 23.34), PI, 44]]
+# mass kg, acceleration m/s2, top speed m/s, durability
+const STATS := {"sedan":[1450,5.5,30,100], "taxi":[1500,5.2,29,110], "police-car":[1700,7.0,38,150], "hatchback":[1150,5.0,27,80], "suv":[2200,4.8,29,160], "pickup-truck":[2300,4.5,27,170], "sports-car":[1300,9.0,46,80], "race-car":[900,11.0,52,60], "rally-car":[1250,8.5,42,130], "delivery-van":[2600,3.8,25,150], "box-truck":[6000,2.8,21,260], "city-bus":[11000,2.2,18,320]}
 const SPAWN := Vector3(10.5, 0, 5)
 
 class Car:
@@ -15,7 +17,21 @@ class Car:
 	var driver := false
 	var prev := Vector3.ZERO
 	var wait := 0.0
-	var grip := 3.0
+	var kind := ""
+	var hp := 100.0
+	var engine := 100.0
+	var accel := 5.0
+	var top := 30.0
+	var flat := [false, false, false, false]
+	var wheels := []
+	var lights := {"Headlight": [], "Taillight": []}
+	var orig := []
+	var smoke: CPUParticles3D
+	var state := "drive"
+	var stuck := 0.0
+	var back := 0.0
+	var detour := Vector3.ZERO
+	var detour_t := 0.0
 	var cool := 0.0
 
 class Person:
@@ -24,9 +40,15 @@ class Person:
 	var anim: AnimationPlayer
 	var fight := false
 	var hp := 3
+	var vy := 0.0
 	var cool := 0.0
 
 var cam := Camera3D.new()
+var sun := DirectionalLight3D.new()
+var env := Environment.new()
+var beam := SpotLight3D.new()
+var night := false
+var sprint := false
 var ui := Control.new()
 var menu := ScrollContainer.new()
 var menu_button := Button.new()
@@ -53,10 +75,17 @@ func _ready() -> void:
 	_toon(map)
 	_texture_buildings(map)
 	_loosen(map)
+	_breakables(map)
+	for b in map.find_child("floor*", true, false).find_children("*", "StaticBody3D", true, false):
+		b.collision_layer = 2
+	beam.spot_range = 22.0
+	beam.spot_angle = 35.0
+	beam.light_energy = 6.0
+	beam.visible = false
+	add_child(beam)
 	_plane(Vector3.UP, 0.0)
 	for n in [Vector3.LEFT, Vector3.RIGHT, Vector3.FORWARD, Vector3.BACK]:
 		_plane(n, -32.0)
-	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-52, -35, 0)
 	sun.light_color = Color("fff1dc")
 	sun.light_energy = 0.8
@@ -64,7 +93,6 @@ func _ready() -> void:
 	sun.shadow_blur = 1.5
 	sun.directional_shadow_max_distance = 90.0
 	add_child(sun)
-	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color("a6e07f")
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
@@ -180,6 +208,7 @@ func _loosen(map: Node) -> void:
 		add_child(body)
 		m.reparent(body)
 		body.sleeping = true
+		body.collision_mask = 3
 
 func _plane(normal: Vector3, d: float) -> void:
 	var body := StaticBody3D.new()
@@ -201,6 +230,15 @@ func _toon(root: Node) -> void:
 func _car(kind: String, pos: Vector3, heading: float) -> Car:
 	var c := Car.new()
 	c.b = VehicleBody3D.new()
+	c.kind = kind
+	var stats: Array = STATS[kind]
+	c.accel = stats[1]
+	c.top = stats[2]
+	c.hp = stats[3]
+	c.b.collision_mask = 3
+	c.b.contact_monitor = true
+	c.b.max_contacts_reported = 6
+	c.b.body_entered.connect(_on_hit.bind(c))
 	var model: Node3D = load("res://models/%s-01.glb" % kind).instantiate()
 	_toon(model)
 	var front: Node3D = model.find_child("Wheel_FL", true, false)
@@ -218,7 +256,7 @@ func _car(kind: String, pos: Vector3, heading: float) -> Car:
 	shape.shape = cube
 	shape.position = Vector3(box.get_center().x, (low + box.end.y) / 2.0, box.get_center().z)
 	c.b.add_child(shape)
-	c.b.mass = box.get_volume() * 60.0
+	c.b.mass = stats[0]
 	c.b.center_of_mass_mode = RigidBody3D.CENTER_OF_MASS_MODE_CUSTOM
 	c.b.center_of_mass = Vector3(0, 0.45, 0)
 	for n in ["Wheel_FL", "Wheel_FR", "Wheel_RL", "Wheel_RR"]:
@@ -242,6 +280,19 @@ func _car(kind: String, pos: Vector3, heading: float) -> Car:
 		mesh.transform = Transform3D(at.basis, Vector3.ZERO)
 		w.add_child(mesh)
 		c.b.add_child(w)
+		c.wheels.append(w)
+	for i in c.mesh.mesh.get_surface_count():
+		var mat = c.mesh.mesh.surface_get_material(i)
+		if mat and c.lights.has(mat.resource_name):
+			var lamp = mat.duplicate()
+			lamp.emission_enabled = true
+			lamp.emission = Color("fff0c0") if mat.resource_name == "Headlight" else Color("ff2410")
+			lamp.emission_energy_multiplier = 0.0
+			c.mesh.set_surface_override_material(i, lamp)
+			c.lights[mat.resource_name].append(lamp)
+	c.smoke = _smoke()
+	c.smoke.position = Vector3(0, 1.1, box.end.z - 0.6)
+	c.b.add_child(c.smoke)
 	c.b.position = pos + Vector3.UP * 0.1
 	c.b.rotation.y = heading
 	add_child(c.b)
@@ -275,38 +326,137 @@ func _person(kind: int, pos: Vector3) -> Person:
 	return p
 
 func _walk(p: Person, velocity: Vector3) -> void:
+	var d := get_physics_process_delta_time()
 	p.b.velocity = velocity
 	p.b.move_and_slide()
-	p.b.position.y = 0
 	for i in p.b.get_slide_collision_count():
 		var other = p.b.get_slide_collision(i).get_collider()
 		if other is RigidBody3D:
 			other.apply_central_impulse(velocity * 0.6)
+	var g := _ground(p.b.position)
+	p.vy -= 18.0 * d
+	p.b.position.y += p.vy * d
+	if p.b.position.y <= g:
+		p.b.position.y = g
+		p.vy = 0.0
+	var air := p.b.position.y > g + 0.05
 	var speed := velocity.length()
 	if speed > 0.2:
 		p.b.rotation.y = atan2(velocity.x, velocity.z)
-	p.anim.play("Run" if speed > 3.5 else ("Walk" if speed > 0.2 else "Idle"), 0.2)
+	p.anim.speed_scale = 0.0 if air else (1.5 if speed > 7.0 else 1.0)
+	p.anim.play("Run" if air or speed > 3.5 else ("Walk" if speed > 0.2 else "Idle"), 0.2)
 
-func _dent(c: Car, change: Vector3) -> void:
+func _ground(at: Vector3) -> float:
+	var ray := PhysicsRayQueryParameters3D.create(Vector3(at.x, 2.0, at.z), Vector3(at.x, -0.5, at.z), 2)
+	var found := get_world_3d().direct_space_state.intersect_ray(ray)
+	return found.position.y if found else 0.0
+
+func _dent(c: Car, change: Vector3) -> Vector3:
 	var push := c.b.global_basis.inverse() * change.normalized()
 	push.y = 0
 	var box: AABB = c.xf * c.mesh.get_aabb()
 	var hit := box.get_center() - push * box.size * 0.5
-	var amount := minf(change.length() * 0.035, 0.3)
+	var amount := minf(change.length() * 0.02, 0.18)
 	var inv := c.xf.affine_inverse()
 	var out := ArrayMesh.new()
+	var first := c.orig.is_empty()
 	for s in c.mesh.mesh.get_surface_count():
 		var data: Array = c.mesh.mesh.surface_get_arrays(s)
 		var verts: PackedVector3Array = data[Mesh.ARRAY_VERTEX]
+		if first:
+			c.orig.append(verts.duplicate())
+		var start: PackedVector3Array = c.orig[s]
 		for i in verts.size():
 			var v := c.xf * verts[i]
-			var near := 1.0 - v.distance_to(hit) / 1.5
+			var near := 1.0 - v.distance_to(hit) / 1.2
+			# wheel arches keep their shape
+			for w in c.wheels:
+				if v.distance_to(w.position) < 0.65:
+					near = 0.0
 			if near > 0.0:
-				verts[i] = inv * (v + push * amount * near)
+				var moved := verts[i] + inv.basis * (push * amount * near)
+				verts[i] = start[i] + (moved - start[i]).limit_length(0.28)
 		data[Mesh.ARRAY_VERTEX] = verts
 		out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, data)
 		out.surface_set_material(s, c.mesh.mesh.surface_get_material(s))
 	c.mesh.mesh = out
+	return hit
+
+func _damage(c: Car, change: Vector3) -> void:
+	var hit := _dent(c, change)
+	var dmg := change.length() * 5.0
+	var box: AABB = c.xf * c.mesh.get_aabb()
+	var along := (hit.z - box.get_center().z) / box.size.z
+	c.hp -= dmg
+	if along > 0.25:
+		c.engine -= dmg * 1.6
+		if dmg > 14.0:
+			_break_light(c, "Headlight")
+	elif along < -0.25 and dmg > 14.0:
+		_break_light(c, "Taillight")
+	for i in 4:
+		if not c.flat[i] and c.wheels[i].position.distance_to(hit) < 1.5 and randf() < dmg / 70.0:
+			c.flat[i] = true
+			c.wheels[i].wheel_radius *= 0.72
+	if c.driver and c != car and car and c.state == "drive" and dmg > 12.0 and c.b.global_position.distance_to(car.b.global_position) < 9.0:
+		match randi() % 4:
+			0:
+				c.state = "out"  # unconscious
+				get_tree().create_timer(20.0).timeout.connect(func(): c.state = "drive")
+			1:
+				c.state = "flee"
+			2:
+				_eject(c, false)
+			3:
+				_eject(c, true)
+
+func _break_light(c: Car, which: String) -> void:
+	for lamp in c.lights[which]:
+		lamp.albedo_color = Color("101010")
+		lamp.emission_enabled = false
+
+func _eject(c: Car, fight: bool) -> Person:
+	c.driver = false
+	var side := c.b.global_position + c.b.global_basis.x * 2.2
+	var n := _person(randi_range(1, 3), Vector3(side.x, 0, side.z))
+	n.fight = fight
+	npcs.append(n)
+	return n
+
+func _knock(n: Person) -> void:
+	n.hp = 0
+	n.anim.pause()
+	n.model.rotation.x = -PI / 2
+	n.model.position.y = 0.2
+	n.b.collision_layer = 0
+
+func _smoke() -> CPUParticles3D:
+	var puff := SphereMesh.new()
+	puff.radius = 0.16
+	puff.height = 0.32
+	var grey := StandardMaterial3D.new()
+	grey.albedo_color = Color(0.22, 0.22, 0.22, 0.5)
+	grey.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	grey.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	puff.material = grey
+	var p := CPUParticles3D.new()
+	p.mesh = puff
+	p.amount = 24
+	p.lifetime = 1.6
+	p.direction = Vector3.UP
+	p.spread = 20.0
+	p.gravity = Vector3(0, 1.0, 0)
+	p.initial_velocity_min = 0.5
+	p.initial_velocity_max = 1.4
+	p.scale_amount_min = 0.7
+	p.scale_amount_max = 2.0
+	p.emitting = false
+	return p
+
+func _clear(c: Car, from: Vector3, to: Vector3) -> bool:
+	var ray := PhysicsRayQueryParameters3D.create(from, to)
+	ray.exclude = [c.b.get_rid()]
+	return get_world_3d().direct_space_state.intersect_ray(ray).is_empty()
 
 func _blocked(c: Car) -> bool:
 	var from := c.b.global_position + Vector3.UP * 0.8
@@ -314,11 +464,21 @@ func _blocked(c: Car) -> bool:
 	var ahead := c.b.global_basis.z * (box.size.z * 0.5 + 4.0)
 	var side := c.b.global_basis.x * 0.8
 	for s in [-1.0, 0.0, 1.0]:
-		var ray := PhysicsRayQueryParameters3D.create(from + side * s, from + side * s + ahead)
-		ray.exclude = [c.b.get_rid()]
-		if get_world_3d().direct_space_state.intersect_ray(ray):
+		if not _clear(c, from + side * s, from + side * s + ahead):
 			return true
 	return false
+
+# try the space beside the obstacle
+func _find_way(c: Car) -> void:
+	var left := Vector3.UP.cross(c.dir)
+	var from := c.b.global_position + Vector3.UP * 0.8
+	for offset in [3.2, -3.2]:
+		var shift: Vector3 = left * offset
+		if _clear(c, from, from + shift) and _clear(c, from + shift, from + shift + c.dir * 12.0):
+			c.detour = shift
+			c.detour_t = 5.0
+			c.back = 0.9
+			return
 
 func _drive(c: Car, d: float) -> void:
 	var v := c.b.linear_velocity
@@ -326,14 +486,9 @@ func _drive(c: Car, d: float) -> void:
 	var change := v - c.prev
 	change.y = 0
 	if change.length() > 2.5 and c.cool <= 0.0:
-		_dent(c, change)
 		c.cool = 0.4
+		_damage(c, change)
 	c.prev = v
-	var grip := 3.0 if c == car or c.driver else 1.2
-	if grip != c.grip:
-		c.grip = grip
-		for w in c.b.find_children("*", "VehicleWheel3D", false, false):
-			w.wheel_friction_slip = grip
 	var speed := v.dot(c.b.global_basis.z)
 	var gas := 0.0
 	var turn := 0.0
@@ -346,27 +501,59 @@ func _drive(c: Car, d: float) -> void:
 			gas = 0.0
 		elif absf(gas) < 0.05:
 			brake = c.b.mass * 0.008
-	elif c.driver:
-		var off := c.lane - c.b.global_position
+	elif c.driver and c.state != "out":
+		var off := c.lane + c.detour - c.b.global_position
 		off -= c.dir * off.dot(c.dir)
 		off.y = 0
 		var want := (c.dir + off * 0.2).normalized()
 		turn = clampf(c.b.global_basis.z.signed_angle_to(want, Vector3.UP), -0.5, 0.5)
 		var stop := _blocked(c)
 		c.wait = c.wait + d if stop else 0.0
-		if stop and c.wait < 6.0:
+		c.detour_t -= d
+		if c.detour_t <= 0.0:
+			c.detour = Vector3.ZERO
+		if stop and c.wait > 2.5 and c.detour == Vector3.ZERO:
+			_find_way(c)
+		if c.back > 0.0:
+			c.back -= d
+			gas = -0.5
+			turn = -turn
+		elif stop and c.detour == Vector3.ZERO and c.wait < 12.0:
 			brake = c.b.mass * 0.03
 		else:
-			gas = clampf((7.0 - speed) * 0.25, 0.0, 0.6)
+			gas = clampf(((16.0 if c.state == "flee" else 7.0) - speed) * 0.25, 0.0, 0.8)
+			c.stuck = c.stuck + d if absf(speed) < 0.6 else 0.0
+			if c.stuck > 2.0:  # stuck: reverse and try again
+				c.stuck = 0.0
+				c.back = 1.5
 		if c.b.global_position.dot(c.dir) > 24.0:
 			var back := c.b.global_position - c.dir * 48.0
 			if cars.all(func(o): return o == c or o.b.global_position.distance_to(back) > 9.0):
 				c.b.global_position = back
 	else:
 		brake = c.b.mass * 0.005
-	c.b.engine_force = gas * c.b.mass * (1.6 if speed < 18.0 else 0.0)
+	var flats := c.flat.count(true)
+	if c.engine <= 0.0 or c.hp <= 0.0:
+		gas = 0.0
+	elif c.engine < 40.0:
+		gas *= 0.5
+	if flats > 0 and absf(speed) > 1.0:
+		var pull := int(c.flat[0]) + int(c.flat[2]) - int(c.flat[1]) - int(c.flat[3])
+		turn += pull * 0.09 + sin(Time.get_ticks_msec() * 0.02) * 0.04
+	var limit := c.top * (0.4 if flats > 0 else 1.0)
+	var on := speed < limit and speed > -8.0 or gas * speed < 0.0
+	c.b.engine_force = gas * c.b.mass * c.accel / 4.0 if on else 0.0
 	c.b.steering = move_toward(c.b.steering, turn, 2.5 * d)
 	c.b.brake = brake
+	var grip := 3.0 if c == car or c.driver else 1.2
+	for i in 4:
+		c.wheels[i].wheel_friction_slip = grip * (0.4 if c.flat[i] else 1.0)
+	var used := c == car or (c.driver and c.state != "out")
+	for lamp in c.lights["Headlight"]:
+		lamp.emission_energy_multiplier = 1.5 if used else 0.0
+	for lamp in c.lights["Taillight"]:
+		lamp.emission_energy_multiplier = (3.0 if brake > 0.0 and absf(speed) > 0.5 else 0.6) if used else 0.0
+	c.smoke.emitting = c.engine < 40.0 or c.hp <= 0.0
 
 func _physics_process(d: float) -> void:
 	for c in cars:
@@ -376,9 +563,15 @@ func _physics_process(d: float) -> void:
 		var f := car.b.global_basis.z
 		yaw = lerp_angle(yaw, atan2(-f.x, -f.z), 2.0 * d)
 	else:
-		_walk(hero, Vector3(stick.x, 0, stick.y).rotated(Vector3.UP, yaw) * 6.0)
-		hero.b.position = hero.b.position.clamp(Vector3(-31,0,-31), Vector3(31,0,31))
+		_walk(hero, Vector3(stick.x, 0, stick.y).rotated(Vector3.UP, yaw) * (9.0 if sprint else 6.0))
+		hero.b.position.x = clampf(hero.b.position.x, -31.0, 31.0)
+		hero.b.position.z = clampf(hero.b.position.z, -31.0, 31.0)
 	for n in npcs:
+		if n.hp <= 0:
+			continue
+		for c in cars:
+			if c.b.linear_velocity.length() > 4.0 and c.b.global_position.distance_to(n.b.position) < 2.2:
+				_knock(n)
 		if n.hp <= 0:
 			continue
 		var to := me.global_position - n.b.global_position
@@ -397,7 +590,8 @@ func _physics_process(d: float) -> void:
 		else:
 			n.fight = false
 			_walk(n, -to.normalized() * 5.0 if to.length() < 25.0 else Vector3.ZERO)
-			n.b.position = n.b.position.clamp(Vector3(-31,0,-31), Vector3(31,0,31))
+			n.b.position.x = clampf(n.b.position.x, -31.0, 31.0)
+			n.b.position.z = clampf(n.b.position.z, -31.0, 31.0)
 	if health <= 0.0:
 		if car:
 			_use_car()
@@ -414,14 +608,18 @@ func _physics_process(d: float) -> void:
 	var goal := me.global_position + Vector3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch)) * dist
 	cam.position = cam.position.lerp(goal, minf(8.0 * d, 1.0))
 	cam.look_at(cam.position - (goal - me.global_position))
+	beam.visible = night and car != null and car.lights["Headlight"].any(func(l): return l.emission_enabled)
+	if beam.visible:
+		beam.global_position = car.b.global_position + car.b.global_basis.z * 2.6 + Vector3.UP
+		beam.rotation = Vector3(-0.15, car.b.rotation.y + PI, 0)
 	ui.queue_redraw()
 
 func _use_car() -> void:
 	if car:
-		hero.b.global_position = car.b.global_position + car.b.global_basis.x * 2.2
-		hero.b.position.y = 0
-		hero.b.show()
+		var side := car.b.global_position + car.b.global_basis.x * 2.2
+		hero.b.global_position = Vector3(side.x, _ground(side), side.z)
 		hero.b.collision_layer = 1
+		hero.b.show()
 		car = null
 		return
 	for c in cars:
@@ -429,14 +627,114 @@ func _use_car() -> void:
 		if c.b.global_position.distance_to(hero.b.position) < reach:
 			car = c
 			if c.driver:
-				c.driver = false
-				var side := c.b.global_position + c.b.global_basis.x * 2.2
-				var n := _person(randi_range(1, 3), Vector3(side.x, 0, side.z))
-				n.fight = randf() < 0.5
-				npcs.append(n)
+				var n := _eject(c, randf() < 0.5)
+				if c.state == "out":
+					_knock(n)
+			c.state = "drive"
 			hero.b.hide()
 			hero.b.collision_layer = 0
 			return
+
+func _breakables(map: Node) -> void:
+	for m in map.find_children("brk*", "MeshInstance3D", true, false):
+		var low := AABB()
+		var found := false
+		for v in m.mesh.get_faces():
+			var at: Vector3 = m.global_transform * v
+			if at.y < 1.2:
+				low = low.expand(at) if found else AABB(at, Vector3.ZERO)
+				found = true
+		var full: AABB = m.global_transform * m.get_aabb()
+		var body := StaticBody3D.new()
+		var shape := CollisionShape3D.new()
+		var cube := BoxShape3D.new()
+		cube.size = Vector3(maxf(low.size.x, 0.2), minf(full.end.y, 2.0), maxf(low.size.z, 0.2))
+		shape.shape = cube
+		body.add_child(shape)
+		body.position = Vector3(low.get_center().x, cube.size.y / 2.0, low.get_center().z)
+		body.set_meta("mesh", m)
+		body.set_meta("tag", int(String(m.name)[3]))
+		add_child(body)
+		if "sign" in String(m.name):
+			for face in [1.0, -1.0]:
+				var text := Label3D.new()
+				text.text = "50"
+				text.font_size = 56
+				text.pixel_size = 0.007
+				text.modulate = Color("141414")
+				text.outline_size = 0
+				text.double_sided = false
+				m.add_child(text)
+				text.global_position = Vector3(full.get_center().x, 2.5, full.get_center().z + 0.065 * face)
+				text.rotation.y = 0.0 if face > 0.0 else PI
+
+func _rigid(box: AABB, mass: float) -> RigidBody3D:
+	var body := RigidBody3D.new()
+	body.mass = mass
+	body.collision_mask = 3
+	body.position = box.get_center()
+	var shape := CollisionShape3D.new()
+	var cube := BoxShape3D.new()
+	cube.size = box.size
+	shape.shape = cube
+	body.add_child(shape)
+	add_child(body)
+	return body
+
+# 1 easy (bench, fence), 2 normal (poles), 3 hard (trees)
+# runs as contact happens, so c.prev is still the speed before the hit
+func _on_hit(other: Node, c: Car) -> void:
+	if not other.has_meta("tag") or other.collision_layer == 0:
+		return
+	var tag: int = other.get_meta("tag")
+	var push := c.prev
+	if push.length() < [1.0, 3.0, 6.0][tag - 1] or c.b.mass * push.length() < [1200.0, 8000.0, 15000.0][tag - 1]:
+		return
+	other.collision_layer = 0
+	c.b.linear_velocity = push * [0.9, 0.7, 0.45][tag - 1]
+	c.hp -= [3.0, 12.0, 30.0][tag - 1]
+	c.engine -= [0.0, 10.0, 30.0][tag - 1]
+	_break.call_deferred(other, push)
+
+func _break(other: Node, push: Vector3) -> void:
+	var tag: int = other.get_meta("tag")
+	var m: MeshInstance3D = other.get_meta("mesh")
+	var box: AABB = m.global_transform * m.get_aabb()
+	other.queue_free()
+	if tag == 1:
+		var mat := m.mesh.surface_get_material(0)
+		for i in 7:
+			var size := Vector3(randf_range(0.2, 0.7), 0.1, randf_range(0.1, 0.3))
+			var at := box.position + box.size * Vector3(randf(), randf(), randf())
+			var bit := _rigid(AABB(at - size / 2.0, size), 3.0)
+			var look := MeshInstance3D.new()
+			var cube := BoxMesh.new()
+			cube.size = size
+			cube.material = mat
+			look.mesh = cube
+			bit.add_child(look)
+			bit.linear_velocity = push * randf_range(0.3, 0.8) + Vector3.UP * randf_range(1.0, 4.0)
+			get_tree().create_timer(25.0).timeout.connect(bit.queue_free)
+		m.queue_free()
+	else:
+		var fallen := _rigid(box, 80.0 if tag == 2 else 600.0)
+		m.reparent(fallen)
+		fallen.linear_velocity = push * 0.35
+		fallen.angular_velocity = Vector3.UP.cross(push.normalized()) * 1.6
+
+func _repair() -> void:
+	if car:
+		var old := car
+		var at := old.b.global_position
+		cars.erase(old)
+		old.b.queue_free()
+		car = _car(old.kind, at, old.b.rotation.y)
+
+func _night() -> void:
+	night = not night
+	sun.light_energy = 0.08 if night else 0.8
+	env.ambient_light_energy = 0.12 if night else 0.45
+	env.background_color = Color("101826") if night else Color("a6e07f")
 
 func _hit() -> void:
 	for n in npcs:
@@ -445,10 +743,11 @@ func _hit() -> void:
 			n.fight = true
 			n.b.position -= (hero.b.position - n.b.position).normalized() * 0.3
 			if n.hp == 0:
-				n.anim.pause()
-				n.model.rotation.x = -PI / 2
-				n.model.position.y = 0.2
-				n.b.collision_layer = 0
+				_knock(n)
+
+func _jump() -> void:
+	if hero.vy == 0.0:
+		hero.vy = 6.0
 
 func _add_item(list: VBoxContainer, text: String, action: Callable) -> void:
 	var button := Button.new()
@@ -481,6 +780,8 @@ func _build_ui() -> void:
 	menu.add_child(list)
 	_add_item(list, "Change character", _next_hero)
 	_add_item(list, "Flip / unstick car", _flip)
+	_add_item(list, "Repair car", _repair)
+	_add_item(list, "Night / day", _night)
 	_add_item(list, "Restart", func(): get_tree().reload_current_scene())
 	for kind in CARS:
 		_add_item(list, "Spawn " + kind.replace("-", " "), _spawn.bind(kind))
@@ -507,19 +808,24 @@ func _next_hero() -> void:
 
 func _button(i: int) -> Vector2:
 	var h := ui.size.y
-	return ui.size - Vector2(h * (0.22 + i * 0.27), h * 0.2)
+	return ui.size - Vector2(h * (0.2 + (i % 2) * 0.25), h * (0.18 + (i / 2) * 0.25))
 
 func _hud() -> void:
 	var r := ui.size.y * 0.15
 	var font := ThemeDB.fallback_font
 	ui.draw_string(font, Vector2(r, r * 0.5), "$%d   Health %d" % [money, int(health)], HORIZONTAL_ALIGNMENT_LEFT, -1, int(r * 0.3))
+	if car:
+		var info := "%s %dkg   body %d   engine %d%%   tyres %d/4" % [car.kind, car.b.mass, maxi(0, int(car.hp)), maxi(0, int(car.engine)), 4 - car.flat.count(true)]
+		if car.engine <= 0.0 or car.hp <= 0.0:
+			info += "   ENGINE DEAD"
+		ui.draw_string(font, Vector2(r, r * 0.9), info, HORIZONTAL_ALIGNMENT_LEFT, -1, int(r * 0.26))
 	if stick_id >= 0:
 		ui.draw_circle(stick_from, r, Color(1,1,1,0.2))
 		ui.draw_circle(stick_from + stick * r, r * 0.4, Color(1,1,1,0.6))
-	var labels := ["EXIT" if car else "CAR", "HIT"]
-	for i in 2:
-		ui.draw_circle(_button(i), r * 0.7, Color(0,0,0,0.45))
-		ui.draw_string(font, _button(i) + Vector2(-r, r * 0.13), labels[i], HORIZONTAL_ALIGNMENT_CENTER, r * 2, int(r * 0.36))
+	var labels := ["EXIT" if car else "CAR", "HIT", "JUMP", "RUN"]
+	for i in (1 if car else 4):
+		ui.draw_circle(_button(i), r * 0.65, Color(0.9,0.6,0.1,0.8) if i == 3 and sprint else Color(0,0,0,0.45))
+		ui.draw_string(font, _button(i) + Vector2(-r, r * 0.12), labels[i], HORIZONTAL_ALIGNMENT_CENTER, r * 2, int(r * 0.33))
 
 func _input(e: InputEvent) -> void:
 	if e is InputEventScreenTouch:
@@ -532,9 +838,12 @@ func _input(e: InputEvent) -> void:
 			return
 		elif e.position.distance_to(_button(0)) < ui.size.y * 0.12:
 			_use_car()
-		elif e.position.distance_to(_button(1)) < ui.size.y * 0.12:
-			if not car:
-				_hit()
+		elif not car and e.position.distance_to(_button(1)) < ui.size.y * 0.11:
+			_hit()
+		elif not car and e.position.distance_to(_button(2)) < ui.size.y * 0.11:
+			_jump()
+		elif not car and e.position.distance_to(_button(3)) < ui.size.y * 0.11:
+			sprint = not sprint
 		elif e.position.x < ui.size.x * 0.45:
 			stick_id = e.index
 			stick_from = e.position

@@ -12,12 +12,14 @@ def mat(c):
     return M[c]
 G=None
 L=[]
+F=[]
+def floor_(): F.append(bpy.context.object)
 def paint(c):
     bpy.context.object.data.materials.append(mat(c))
     if G is not None: G.append(bpy.context.object)
-def loose(fn,x,y):
+def loose(fn,x,y,tag='loose'):
     global G
-    G=[]; fn(x,y); L.append(G); G=None
+    G=[]; fn(x,y); L.append((tag,G)); G=None
 S=[]
 def box(x,y,w,d,h,c,z=0,s=False):
     bpy.ops.mesh.primitive_cube_add(size=1,location=(x,y,z+h/2))
@@ -28,7 +30,7 @@ def roof(x,y,w,d,z,c):
     o=bpy.context.object; bpy.ops.object.transform_apply(location=False,rotation=True,scale=False)
     o.scale=(w,d,2); paint(c)
 def tree(x,y):
-    box(x,y,.4,.4,2,'7a4a2a',s=True)
+    box(x,y,.4,.4,2,'7a4a2a')
     for dx,dy,z,r in ((0,0,3.2,1.5),(.8,.3,2.6,1),(-.7,-.4,2.7,1.1)):
         bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=2,radius=r,location=(x+dx,y+dy,z))
         paint(random.choice(['4f9d45','67b04a','3f8a46']))
@@ -40,7 +42,7 @@ def car(x,y,c,along=True):
     for a in (-.6,.6): box(x+a,y+2.12,.35,.08,.2,'fff2a0',.65)
 def lamp(x,y):
     k=-1 if x>0 else 1
-    box(x,y,.55,.55,.45,'39474f',s=True); box(x,y,.24,.24,5.2,'2f5d5a',.4,True)
+    box(x,y,.55,.55,.45,'39474f'); box(x,y,.24,.24,5.2,'2f5d5a',.4)
     box(x+k*.9,y,2.0,.18,.18,'2f5d5a',5.45); box(x+k*1.85,y,.8,.45,.25,'39474f',5.3); box(x+k*1.85,y,.55,.3,.1,'fff2a0',5.2)
 def soft(r=.3):
     o=bpy.context.object
@@ -111,39 +113,41 @@ def container(x,y,c):
     f=y+3.5; box(x,f+.02,.07,.04,2.75,DARK,.15)
     for dx in (-1.1,-.5,.5,1.1): box(x+dx,f+.06,.07,.07,2.75,'c8ccd0',.15)
     for dx in (-.8,.8): box(x+dx,f+.1,.45,.05,.09,'c8ccd0',1.2)
+def fence(x,y):
+    for k in range(-4,5): box(x+k,y,.15,.15,.9,'f0f0e0')
+    box(x,y,8.2,.1,.12,'f0f0e0',.65)
 # ground: x = east, y = north
 box(0,0,64,64,.2,'7cb356',-.2)
 box(0,0,16+3,64,.02,'4a474f'); box(0,0,64,8,.025,'4a474f')
 for s in (-1,1):
-    box(0,s*18,3,28,.3,'6fae4c')
+    box(0,s*18,3,28,.3,'6fae4c'); floor_()
     for t in (-1,1):
-        box(s*10.5,t*19,2,26,.15,'d8cfb8'); box(s*21.75,t*5,20.5,2,.15,'d8cfb8')
+        box(s*10.5,t*19,2,26,.15,'d8cfb8'); floor_(); box(s*21.75,t*5,20.5,2,.15,'d8cfb8'); floor_()
         box(s*1.7,t*18,.15,28,.01,'e0a030',.03)
         for k in range(8): box(s*5.5,t*(7+k*3.4),.15,1.6,.01,'e8e8e0',.03)
     for k in range(6): box(s*(12+k*3.6),0,1.6,.15,.01,'e0a030',.035)
-    for t in (-1,1): lamp(s*10.8,t*7)
+    for t in (-1,1): loose(lamp,s*10.8,t*7,'brk2')
 # north-west: gas station
-box(-22,19,19,24,.05,'c9bda0')
+box(-22,19,19,24,.05,'c9bda0'); floor_()
 shop(-24,27,9,6,3.6,'e6e0d0',-1,'d84030','f4f4f4'); box(-20,11.48,10,.06,.14,'f4f4f4',4.24)
 box(-20,15,10,7,.6,'e8782a',4.2); soft(.25)
 for x in (-24,-16): box(x,15,.35,.35,4.2,'dddddd',s=True)
 for x in (-22,-18): box(x,15,.7,1.2,1.5,'d84030',s=True); box(x,14.38,.45,.03,.36,'20262e',.95); box(x+.43,15,.07,.07,.9,'222226',.45)
 # north-east: mart and parking
-box(22,19,19,24,.05,'c9bda0')
+box(22,19,19,24,.05,'c9bda0'); floor_()
 shop(22,24,13,8,4,'b8664a',-1,'2f7a5a','f4f4f4')
 for i,c in enumerate(['e8c050','e8e8e8','c03030','3a7ab0']):
     box(14.2+i*3.6,12,.12,5,.01,'ffffff',.06)
 # south-west: corner shop
-box(-22,-19,19,24,.05,'c9bda0')
+box(-22,-19,19,24,.05,'c9bda0'); floor_()
 shop(-20,-13,10,8,4,'7a4a6a',1,'d84070','f2d032')
 for i,c in enumerate(['2f5f8a','a8442f','3f6f4a']): container(-28+i*3.4,-27,c)
 box(-13,-22,2.6,1.6,1.4,'5f9a60',s=True)
 # south-east: three houses
 for x,y,c in ((18,-13,'b07a4a'),(28,-13,'a8503c'),(22,-25,'e8dfcc')):
     house(x,y,c,{'b07a4a':'4a5560','a8503c':'7c4638'}.get(c,'9a4a38'),{'b07a4a':'2f5f4a','a8503c':'33465a'}.get(c,'8a3a30'),'2f5f4a' if c=='e8dfcc' else '3a4a62')
-    for k in range(-4,5): box(x+k,y-4.6,.15,.15,.9,'f0f0e0')
-    box(x,y-4.6,8.2,.1,.12,'f0f0e0',.65)
-for p in [(-30,8),(-13,29),(30,28),(13,30),(30,7),(-30,-8),(-13,-30),(13,-21),(30,-24),(14,-30)]: tree(*p)
+    loose(fence,x,y-4.6,'brk1')
+for p in [(-30,8),(-13,29),(30,28),(13,30),(30,7),(-30,-8),(-13,-30),(13,-21),(30,-24),(14,-30)]: loose(tree,*p,tag='brk3')
 # small objects (x = east, y = north)
 def cyl(x,y,r,h,c,z=0,s=False):
     bpy.ops.mesh.primitive_cylinder_add(vertices=10,radius=r,depth=h,location=(x,y,z+h/2)); paint(c)
@@ -173,20 +177,20 @@ def cart(x,y):
 def bench(x,y):
     k=1 if x>0 else -1
     box(x,y,.55,1.8,.1,'a0662e',.45); box(x+k*.25,y,.1,1.8,.5,'a0662e',.62)
-    for d in (-.7,.7): box(x,y+d,.5,.12,.45,'3a3a40',s=True)
+    for d in (-.7,.7): box(x,y+d,.5,.12,.45,'3a3a40')
 def hydrant(x,y):
-    cyl(x,y,.18,.6,'d2342a',s=True); cyl(x,y,.22,.1,'d2342a',.6); box(x,y,.52,.15,.15,'d2342a',.3)
-def mailbox(x,y): box(x,y,.14,.14,.4,'333338'); box(x,y,.65,.55,.75,'2f62b8',.4,True); soft(.14)
+    cyl(x,y,.18,.6,'d2342a'); cyl(x,y,.22,.1,'d2342a',.6); box(x,y,.52,.15,.15,'d2342a',.3)
+def mailbox(x,y): box(x,y,.14,.14,.4,'333338'); box(x,y,.65,.55,.75,'2f62b8',.4); soft(.14)
 def vending(x,y,c): box(x,y,1,.8,1.9,c,s=True); soft(.08); box(x-.12,y-.42,.62,.05,1,'bfe6f2',.7)
-def sign(x,y): cyl(x,y,.06,2.2,'9aa0a8',s=True); box(x,y,.8,.08,.8,'c8322c',2.1); box(x,y,.58,.11,.58,'f7f7f2',2.21)
+def sign(x,y): cyl(x,y,.06,2.2,'9aa0a8'); box(x,y,.8,.08,.8,'c8322c',2.1); box(x,y,.58,.11,.58,'f7f7f2',2.21)
 def planter(x,y):
-    box(x,y,1.6,.5,.35,'8a5a3a',s=True)
+    box(x,y,1.6,.5,.35,'8a5a3a')
     for i,c in enumerate(['e8506a','f2d032','f4f4f4','c060d0','ee7a30']): blob(x-.6+i*.3,y,.45,.14,c,1)
-for p in [(11.2,16),(11.2,-22),(-11.2,-16)]: bench(*p)
-for p in [(10.1,22),(-10.1,9.5),(-13,4.6)]: hydrant(*p)
-mailbox(-11.2,20); vending(-29.2,23.5,'c8322c'); vending(29.4,19.6,'2f7fc1')
-for p in [(11.2,29),(-11.2,-29),(29,4.8),(-29,-4.8)]: sign(*p)
-for p in [(15.6,-9.2),(20.4,-9.2),(25.6,-9.2),(30.4,-9.2)]: planter(*p)
+for p in [(11.2,16),(11.2,-22),(-11.2,-16)]: loose(bench,*p,tag='brk1')
+for p in [(10.1,22),(-10.1,9.5),(-13,4.6)]: loose(hydrant,*p,tag='brk2')
+loose(mailbox,-11.2,20,'brk2'); vending(-29.2,23.5,'c8322c'); vending(29.4,19.6,'2f7fc1')
+for p in [(11.2,29),(-11.2,-29),(29,4.8),(-29,-4.8)]: loose(sign,*p,tag='brk2sign')
+for p in [(15.6,-9.2),(20.4,-9.2),(25.6,-9.2),(30.4,-9.2)]: loose(planter,*p,tag='brk1')
 for p in [(-31,25),(-31,19),(-31,-13),(-31,-18),(13,-8),(31,-19),(16,-30),(27,-29),(31,23)]:
     blob(p[0],p[1],.35,.62,'55a447'); blob(p[0]+.6,p[1]+.3,.25,.4,'6fbd52')
 for p in [(-3,22),(3.5,-24),(-18,1.5),(17,-1.5)]: cyl(p[0],p[1],.55,.02,'45414c',.02)
@@ -209,8 +213,9 @@ def join(objs,name):
     bpy.context.view_layer.objects.active=objs[0]
     if len(objs)>1: bpy.ops.object.join()
     objs[0].name=name
-for g in L: join(g,'loose')
-keep=[g[0] for g in L]
-rest=[o for o in bpy.context.scene.objects if o not in S and o not in keep]
+for t,g in L: join(g,t)
+keep=[g[0] for t,g in L]
+rest=[o for o in bpy.context.scene.objects if o not in S and o not in keep and o not in F]
+join(F,'floor-col')
 join(S,'solid-col'); join(rest,'deco')
 bpy.ops.export_scene.gltf(filepath='game/map.glb',export_apply=True)
