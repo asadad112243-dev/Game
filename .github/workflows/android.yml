@@ -16,10 +16,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      # make_models.py writes into "game/", so the project is checked out there
       - uses: actions/checkout@v5
-        with:
-          path: game
 
       - uses: actions/setup-java@v5
         with:
@@ -31,10 +28,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y blender python3-numpy
 
-      - name: Generate 3D models
+      - name: Generate the map
         run: |
-          blender -b --python-exit-code 1 -P game/make_models.py
-          ls -l game/*.glb
+          blender -b --python-exit-code 1 -P make_models.py
+          ls -l game/map.glb
 
       - name: Install Godot and Android export templates
         run: |
@@ -49,9 +46,17 @@ jobs:
           rm godot.zip templates.tpz
 
       - name: Configure Android signing and SDK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          keytool -genkeypair -keystore "$RUNNER_TEMP/debug.keystore" -storepass android -keypass android \
-            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          # A permanent key lets a new APK install over the old one
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/debug.keystore"
+          else
+            echo "::warning::DEBUG_KEYSTORE_BASE64 is not set, so this APK is signed with a one-off key"
+            keytool -genkeypair -keystore "$RUNNER_TEMP/debug.keystore" -storepass android -keypass android \
+              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
           mkdir -p "$HOME/.config/godot"
           cat > "$HOME/.config/godot/editor_settings-${GODOT_VERSION%.*}.tres" <<SETTINGS
           [gd_resource type="EditorSettings" format=3]
@@ -62,10 +67,14 @@ jobs:
           SETTINGS
 
       - name: Import assets and test the game starts
+        shell: bash
         run: |
           godot --headless --path game --import
           godot --headless --path game --quit-after 300 2>&1 | tee run.log
-          ! grep -E "SCRIPT ERROR|Parse Error|Failed loading resource" run.log
+          if grep -E "SCRIPT ERROR|Parse Error|Failed loading resource" run.log > errors.log; then
+            sed 's/^/::error::/' errors.log
+            exit 1
+          fi
 
       - name: Export APK
         env:
