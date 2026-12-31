@@ -120,13 +120,13 @@ def fence(x,y):
 box(0,0,64,64,.2,'7cb356',-.2)
 box(0,0,16+3,64,.02,'4a474f'); box(0,0,64,8,.025,'4a474f')
 for s in (-1,1):
-    box(0,s*18,3,28,.3,'6fae4c'); floor_()
+    box(0,s*18,3,28,.12,'6fae4c'); floor_()
     for t in (-1,1):
         box(s*10.5,t*19,2,26,.15,'d8cfb8'); floor_(); box(s*21.75,t*5,20.5,2,.15,'d8cfb8'); floor_()
         box(s*1.7,t*18,.15,28,.01,'e0a030',.03)
         for k in range(8): box(s*5.5,t*(7+k*3.4),.15,1.6,.01,'e8e8e0',.03)
     for k in range(6): box(s*(12+k*3.6),0,1.6,.15,.01,'e0a030',.035)
-    for t in (-1,1): loose(lamp,s*10.8,t*7,'brk2')
+    for t in (-1,1): loose(lamp,s*10.8,t*7,'brk2lamp'); loose(lamp,s*10.8,t*25,'brk2lamp')
 # north-west: gas station
 box(-22,19,19,24,.05,'c9bda0'); floor_()
 shop(-24,27,9,6,3.6,'e6e0d0',-1,'d84030','f4f4f4'); box(-20,11.48,10,.06,.14,'f4f4f4',4.24)
@@ -213,6 +213,11 @@ def join(objs,name):
     bpy.context.view_layer.objects.active=objs[0]
     if len(objs)>1: bpy.ops.object.join()
     objs[0].name=name
+def gpistol(x,y): box(0,-.14,.08,.38,.1,'2b2b30'); box(0,0,.07,.1,.18,'1c1c1f',-.18)
+def gsmg(x,y): box(0,-.22,.1,.6,.13,'2b2b30'); box(0,0,.07,.1,.2,'1c1c1f',-.2); box(0,-.24,.06,.09,.28,'111114',-.28); box(0,.18,.06,.24,.1,'444449')
+def gshot(x,y): box(0,-.45,.07,.9,.08,'3a3a40',.02); box(0,.18,.09,.4,.14,'7a4a2a',-.06); box(0,-.4,.11,.26,.09,'8a5a30',-.07)
+def grocket(x,y): box(0,-.25,.22,1.2,.22,'4b5d3a'); box(0,-.93,.3,.18,.3,'b03a2e',-.04); box(0,0,.07,.1,.2,'1c1c1f',-.2)
+for n,f in [('pistol',gpistol),('smg',gsmg),('shotgun',gshot),('rocket',grocket)]: loose(f,0,0,'gun-'+n)
 for t,g in L: join(g,t)
 keep=[g[0] for t,g in L]
 rest=[o for o in bpy.context.scene.objects if o not in S and o not in keep and o not in F]
