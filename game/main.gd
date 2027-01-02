@@ -1,6 +1,8 @@
 extends Node3D
 const CARS := ["sedan","taxi","police-car","hatchback","suv","pickup-truck","sports-car","race-car","rally-car","delivery-van","box-truck","city-bus"]
-const PEOPLE := ["casual-man","casual-woman","doctor","soldier"]
+const PEOPLE := ["man-average", "woman-average", "man-athletic", "woman-athletic", "man-slim", "woman-slim", "man-heavy", "woman-heavy", "man-tall", "woman-tall", "man-short", "woman-short"]
+const ANIMS := ["a1-locomotion", "a3-gestures", "a4-jumps-climbing", "a5-sitting-lying", "a6-actions", "a7-unarmed-combat", "a9-sports-fitness", "a10-dance-emotions", "a11-action-death"]
+const LOOPS := ["Walk", "Run", "Sprint", "Limp Walk", "Injured Idle", "Fight Idle", "Scared", "Hands Up"]
 # material colours from make_models.py, and what each is made of
 const TEXTURED := {"b07a4a":"wood", "a8503c":"brick", "b8664a":"brick", "7a4a6a":"brick", "9a4534":"brick", "e8dfcc":"stucco", "e6e0d0":"stucco", "d8d2c4":"stucco", "8c867c":"stucco", "6a6662":"stucco", "7c4638":"shingle", "4a5560":"shingle", "9a4a38":"shingle", "2f5f8a":"metal", "a8442f":"metal", "3f6f4a":"metal"}
 const SIGNS := [["SUNNY MART", Vector3(22, 3.7, -19.72), 0.0, 96], ["CORNER MARKET", Vector3(-20, 3.7, 8.72), PI, 80], ["SHOP 24/7", Vector3(-24, 3.3, -23.72), 0.0, 72], ["GAS & GO", Vector3(-20, 4.5, -11.42), 0.0, 68], ["CARGOLINE", Vector3(-19.66, 1.8, 27), PI / 2, 128], ["BLKU 2045", Vector3(-28, 2.3, 23.34), PI, 44], ["BLKU 7710", Vector3(-24.6, 2.3, 23.34), PI, 44], ["BLKU 9302", Vector3(-21.2, 2.3, 23.34), PI, 44]]
@@ -34,9 +36,18 @@ class Car:
 	var traffic := false
 	var think := 0.0
 	var allowed := 99.0
+	var along := 0.0
+	var key := 0
+	var admitted := false
+	var inside := 0.0
+	var blocker
 	var patience := 4.0
 	var alert := 0.0
 	var dodges := false
+	var half := 2.4
+	var model: Node3D
+	var data := []
+	var flames := []
 	var orig := []
 	var smoke: CPUParticles3D
 	var state := "drive"
@@ -46,7 +57,6 @@ class Car:
 	var detour_t := 0.0
 	var fire := -1.0
 	var dead := false
-	var flames: CPUParticles3D
 	var cool := 0.0
 
 class Person:
@@ -55,6 +65,7 @@ class Person:
 	var anim: AnimationPlayer
 	var fight := false
 	var hp := 3
+	var busy := 0.0
 	var vy := 0.0
 	var rig: Skeleton3D
 	var cool := 0.0
@@ -66,11 +77,17 @@ var beam := SpotLight3D.new()
 var night := false
 var sprint := false
 var clock := 0.0
-var signals := []
+var dents := []
+var conflicts := {}
+var hazards := []
+var drift_id := -1
+var beam_paint: StandardMaterial3D
+var flash := OmniLight3D.new()
 var night_nodes := []
 var glass := []
 var weapon := 0
 var fire_id := -1
+var fx_meshes := {}
 var cooldown := 0.0
 var holders := []
 var shake := 0.0
@@ -87,6 +104,10 @@ var npcs: Array[Person] = []
 var hero: Person
 var car: Car
 var hero_index := 0
+var library := AnimationLibrary.new()
+var library_ready := false
+var preview := -1
+var fixed_idle := {}
 var health := 100.0
 var money := 0
 var yaw := 0.6
@@ -120,6 +141,9 @@ func _ready() -> void:
 	beam.light_energy = 6.0
 	beam.visible = false
 	add_child(beam)
+	flash.light_color = Color("ff9a30")
+	flash.light_energy = 0.0
+	add_child(flash)
 	_plane(Vector3.UP, 0.0)
 	for n in [Vector3.LEFT, Vector3.RIGHT, Vector3.FORWARD, Vector3.BACK]:
 		_plane(n, -33.5)
@@ -127,8 +151,10 @@ func _ready() -> void:
 	sun.light_color = Color("fff1dc")
 	sun.light_energy = 0.8
 	sun.shadow_enabled = true
-	sun.shadow_blur = 1.5
-	sun.directional_shadow_max_distance = 90.0
+	sun.shadow_blur = 1.2
+	# one shadow map for just the area on screen keeps edges fine
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+	sun.directional_shadow_fade_start = 0.95
 	add_child(sun)
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color("a6e07f")
@@ -140,14 +166,22 @@ func _ready() -> void:
 	add_child(we)
 	cam.fov = 35
 	add_child(cam)
+	for f in ANIMS:
+		var pack: Node = load("res://models/anim-%s.glb" % f).instantiate()
+		var source: AnimationPlayer = pack.find_children("*", "AnimationPlayer", true, false)[0]
+		for a in source.get_animation_list():
+			var copy: Animation = source.get_animation(a).duplicate()
+			copy.loop_mode = Animation.LOOP_LINEAR if LOOPS.has(String(a)) else Animation.LOOP_NONE
+			library.add_animation(a, copy)
+		pack.free()
 	hero = _person(0, SPAWN)
+	_arm.call_deferred(hero)
 	for i in 4:
 		_car(CARS[i + 3], Vector3(16 + i * 3.6, 0, -12), PI)
 	var kinds := ["sedan", "taxi", "police-car", "delivery-van", "suv", "hatchback"]
 	for i in kinds.size():
 		var c := _car(kinds[i], Vector3(0, 0, 60 + i * 9), 0.0)
 		_send(c, i % 4, 3.0 + 9.0 * (i / 4))
-	_traffic_lights()
 	var disc := CylinderMesh.new()
 	disc.top_radius = 1.2
 	disc.bottom_radius = 1.2
@@ -285,9 +319,11 @@ func _car(kind: String, pos: Vector3, heading: float) -> Car:
 	if front.position.z < rear.position.z:
 		model.rotation.y = PI
 	c.b.add_child(model)
+	c.model = model
 	c.mesh = model.find_child("Body", true, false)
 	c.xf = model.transform * c.mesh.transform
 	var box: AABB = c.xf * c.mesh.get_aabb()
+	c.half = box.size.z * 0.5
 	var shape := CollisionShape3D.new()
 	var cube := BoxShape3D.new()
 	var low := maxf(box.position.y, 0.45)
@@ -297,7 +333,7 @@ func _car(kind: String, pos: Vector3, heading: float) -> Car:
 	c.b.add_child(shape)
 	c.b.mass = stats[0]
 	c.b.center_of_mass_mode = RigidBody3D.CENTER_OF_MASS_MODE_CUSTOM
-	c.b.center_of_mass = Vector3(0, 0.45, 0)
+	c.b.center_of_mass = Vector3(0, 0.15, 0)
 	for n in ["Wheel_FL", "Wheel_FR", "Wheel_RL", "Wheel_RR"]:
 		var mesh: MeshInstance3D = model.find_child(n, true, false)
 		var at: Transform3D = model.transform * mesh.transform
@@ -310,7 +346,7 @@ func _car(kind: String, pos: Vector3, heading: float) -> Car:
 		w.damping_compression = 3.5
 		w.damping_relaxation = 4.5
 		w.wheel_friction_slip = 3.0
-		w.wheel_roll_influence = 0.3
+		w.wheel_roll_influence = 0.04
 		w.use_as_traction = true
 		w.use_as_steering = n.begins_with("Wheel_F")
 		w.position = at.origin + Vector3.UP * 0.14
@@ -322,17 +358,15 @@ func _car(kind: String, pos: Vector3, heading: float) -> Car:
 		c.wheels.append(w)
 	_split_lights(c)
 	for side in [1.0, -1.0]:
-		var pool := _pool(Vector2(2.4, 9.0), Color(1.0, 0.93, 0.7, 0.5))
-		pool.position = Vector3(side * box.size.x * 0.3, 0.17, box.end.z + 4.0)
+		var pool := _beam()
+		pool.position = Vector3(side * box.size.x * 0.3, 0.24, box.end.z + 5.4)
+		pool.rotation.y = side * 0.04
 		pool.visible = false
 		c.b.add_child(pool)
 		c.beams.append(pool)
 	c.smoke = _smoke()
 	c.smoke.position = Vector3(0, 1.1, box.end.z - 0.6)
 	c.b.add_child(c.smoke)
-	c.flames = _fx(Color(1.0, 0.5, 0.08, 0.85), 0.34, 30, 0.6, 2.0)
-	c.flames.position = Vector3(0, 0.9, 0)
-	c.b.add_child(c.flames)
 	c.b.position = pos + Vector3.UP * 0.1
 	c.b.rotation.y = heading
 	add_child(c.b)
@@ -355,13 +389,31 @@ func _person(kind: int, pos: Vector3) -> Person:
 	_toon(glb)
 	var sk: Skeleton3D = glb.find_children("*", "Skeleton3D", true, false)[0]
 	p.rig = sk
-	if sk.get_bone_global_rest(sk.find_bone("UpperArm_L")).origin.x < 0:
+	if sk.get_bone_global_rest(sk.find_bone("LeftArm")).origin.x < 0:
 		glb.rotation.y = PI
 	p.model.add_child(glb)
 	p.b.add_child(p.model)
 	p.anim = glb.find_children("*", "AnimationPlayer", true, false)[0]
-	for a in p.anim.get_animation_list():
-		p.anim.get_animation(a).loop_mode = Animation.LOOP_LINEAR
+	# the shared animations use the same bones on every body
+	var from: Node = p.anim.get_node(p.anim.root_node)
+	var bones := String(from.get_path_to(sk))
+	if not library_ready:
+		library_ready = true
+		for a in library.get_animation_list():
+			var clip := library.get_animation(a)
+			for i in clip.get_track_count():
+				clip.track_set_path(i, NodePath(bones + ":" + clip.track_get_path(i).get_concatenated_subnames()))
+	var hips := sk.get_bone_global_rest(sk.find_bone("Hips")).origin.y
+	sk.motion_scale = hips / 0.95
+	var idle := p.anim.get_animation("Idle")
+	idle.loop_mode = Animation.LOOP_LINEAR
+	if not fixed_idle.has(idle):
+		fixed_idle[idle] = true
+		for i in idle.get_track_count():
+			if idle.track_get_type(i) == Animation.TYPE_POSITION_3D:
+				for k in idle.track_get_key_count(i):
+					idle.track_set_key_value(i, k, idle.track_get_key_value(i, k) * (0.95 / hips))
+	p.anim.add_animation_library("x", library)
 	p.b.position = pos
 	add_child(p.b)
 	return p
@@ -384,8 +436,31 @@ func _walk(p: Person, velocity: Vector3) -> void:
 	var speed := velocity.length()
 	if speed > 0.2:
 		p.b.rotation.y = atan2(velocity.x, velocity.z)
-	p.anim.speed_scale = 0.0 if air else (1.5 if speed > 7.0 else 1.0)
-	p.anim.play("Run" if air or speed > 3.5 else ("Walk" if speed > 0.2 else "Idle"), 0.2)
+	p.busy -= d
+	if p.busy > 0.0 or air:
+		return
+	var hurt := p == hero and health < 30.0
+	if speed > 7.5 and not hurt:
+		_anim(p, "x/Sprint", speed / 7.0)
+	elif speed > 3.5 and not hurt:
+		_anim(p, "x/Run", speed / 4.0)
+	elif speed > 0.2:
+		_anim(p, "x/Limp Walk" if hurt else "x/Walk", clampf(speed / 1.6, 0.7, 2.0))
+	else:
+		_anim(p, "x/Injured Idle" if hurt else "Idle", 1.0)
+
+func _anim(p: Person, clip: String, speed: float) -> void:
+	p.anim.play(clip, 0.2)
+	p.anim.speed_scale = speed
+
+# play a one-off action and hold walking until it ends
+func _act(p: Person, clip: String, seconds := 0.0) -> void:
+	var length := library.get_animation(clip).length
+	var time := seconds if seconds > 0.0 else length
+	p.busy = time
+	p.anim.speed_scale = length / time
+	p.anim.play("x/" + clip, 0.1)
+	p.anim.seek(0.0)
 
 func _ground(at: Vector3) -> float:
 	var ray := PhysicsRayQueryParameters3D.create(Vector3(at.x, 2.0, at.z), Vector3(at.x, -0.5, at.z), 2)
@@ -401,8 +476,9 @@ func _dent(c: Car, change: Vector3) -> Vector3:
 	var inv := c.xf.affine_inverse()
 	var out := ArrayMesh.new()
 	var first := c.orig.is_empty()
-	for s in c.mesh.mesh.get_surface_count():
-		var data: Array = c.mesh.mesh.surface_get_arrays(s)
+	var spots := c.wheels.map(func(w): return w.position)
+	for s in c.data.size():
+		var data: Array = c.data[s]
 		var verts: PackedVector3Array = data[Mesh.ARRAY_VERTEX]
 		if first:
 			c.orig.append(verts.duplicate())
@@ -410,13 +486,12 @@ func _dent(c: Car, change: Vector3) -> Vector3:
 		for i in verts.size():
 			var v := c.xf * verts[i]
 			var near := 1.0 - v.distance_to(hit) / 1.2
-			# wheel arches keep their shape
-			for w in c.wheels:
-				if v.distance_to(w.position) < 0.65:
-					near = 0.0
-			if near > 0.0:
-				var moved := verts[i] + inv.basis * (push * amount * near)
-				verts[i] = start[i] + (moved - start[i]).limit_length(0.28)
+			if near <= 0.0:
+				continue
+			if spots.any(func(p): return v.distance_to(p) < 0.65):
+				continue
+			var moved := verts[i] + inv.basis * (push * amount * near)
+			verts[i] = start[i] + (moved - start[i]).limit_length(0.28)
 		data[Mesh.ARRAY_VERTEX] = verts
 		out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, data)
 		out.surface_set_material(s, c.mesh.mesh.surface_get_material(s))
@@ -424,7 +499,10 @@ func _dent(c: Car, change: Vector3) -> Vector3:
 	return hit
 
 func _damage(c: Car, change: Vector3) -> void:
-	var hit := _dent(c, change)
+	var push := c.b.global_basis.inverse() * change.normalized()
+	var shape_box: AABB = c.xf * c.mesh.get_aabb()
+	var hit := shape_box.get_center() - Vector3(push.x, 0, push.z) * shape_box.size * 0.5
+	dents.append([c, change])
 	var dmg := change.length() * 5.0
 	var box: AABB = c.xf * c.mesh.get_aabb()
 	var along := (hit.z - box.get_center().z) / box.size.z
@@ -466,19 +544,32 @@ func _break_light(c: Car, which: String) -> void:
 		lamp.albedo_color = Color("101010")
 		lamp.emission_enabled = false
 
+# everyone else gets their own shirt and trouser colours
+func _recolor(p: Person) -> void:
+	for m in p.model.find_children("*", "MeshInstance3D", true, false):
+		for i in m.mesh.get_surface_count():
+			var mat = m.mesh.surface_get_material(i)
+			if mat and mat.resource_name in ["Shirt", "Trousers"]:
+				var cloth = mat.duplicate()
+				var picks: Array = ["c0392b", "2e8b57", "e0a030", "7d3c98", "e8e8e8", "2874a6", "303030"] if mat.resource_name == "Shirt" else ["2c3e50", "5d4e3c", "34495e", "1c1c1c", "7f8c8d"]
+				cloth.albedo_color = Color(picks.pick_random())
+				m.set_surface_override_material(i, cloth)
+
 func _eject(c: Car, fight: bool) -> Person:
 	c.driver = false
 	var side := c.b.global_position + c.b.global_basis.x * 2.2
-	var n := _person(randi_range(1, 3), Vector3(side.x, 0, side.z))
+	var n := _person(randi_range(1, PEOPLE.size() - 1), Vector3(side.x, 0, side.z))
+	_recolor(n)
+	if npcs.size() >= 8:  # keep the phone fast
+		var oldest: Person = npcs.pop_front()
+		oldest.b.queue_free()
 	n.fight = fight
 	npcs.append(n)
 	return n
 
-func _knock(n: Person) -> void:
+func _knock(n: Person, how := "Knock Down") -> void:
 	n.hp = 0
-	n.anim.pause()
-	n.model.rotation.x = -PI / 2
-	n.model.position.y = 0.2
+	_act(n, how)
 	n.b.collision_layer = 0
 
 func _smoke() -> CPUParticles3D:
@@ -521,16 +612,10 @@ func _blocked(c: Car) -> bool:
 
 # try the space beside the obstacle
 func _find_way(c: Car) -> bool:
-	var fwd := c.b.global_basis.z
-	var left := Vector3.UP.cross(fwd)
-	var at := c.b.global_position
+	var left := Vector3.UP.cross(c.b.global_basis.z)
 	for offset in [-3.3, 3.3]:
-		var shift: Vector3 = left * offset
-		var spot_ahead := at + shift + fwd * 6.0
-		var free := cars.all(func(o): return o == c or o.b.global_position.distance_to(spot_ahead) > 6.0 and o.b.global_position.distance_to(at + shift) > 5.0)
-		var up := Vector3.UP * 0.8
-		if free and _clear(c, at + up, at + shift + up) and _clear(c, at + shift + up, at + shift + fwd * 10.0 + up):
-			c.detour = shift
+		if _lane_free(c, left * offset):
+			c.detour = left * offset
 			c.detour_t = 3.5
 			return true
 	return false
@@ -542,12 +627,14 @@ func _drive(c: Car, d: float) -> void:
 		return
 	if c.hp <= 0.0 and c.fire < 0.0:
 		c.fire = 3.5
-		c.flames.emitting = true
+		_ignite(c, 2)
 		c.smoke.emitting = true
 		if c.driver:
 			_eject(c, false)
 	if c.fire >= 0.0:
 		c.fire -= d
+		if c.flames.size() < 5 and randf() < 1.5 * d:
+			_ignite(c, 1)
 		if c.fire <= 0.0:
 			_explode(c)
 			return
@@ -565,7 +652,7 @@ func _drive(c: Car, d: float) -> void:
 	var brake := 0.0
 	if c == car:
 		gas = -stick.y
-		turn = -stick.x * 0.55 / (1.0 + absf(speed) * 0.06)
+		turn = -stick.x * 0.55 / (1.0 + absf(speed) * 0.05)
 		if gas * speed < -0.5:
 			brake = c.b.mass * 0.04
 			gas = 0.0
@@ -589,11 +676,26 @@ func _drive(c: Car, d: float) -> void:
 	var limit := c.top * (0.4 if flats > 0 else 1.0)
 	var on := speed < limit and speed > -8.0 or gas * speed < 0.0
 	c.b.engine_force = gas * c.b.mass * c.accel / 4.0 if on else 0.0
-	c.b.steering = move_toward(c.b.steering, turn, 2.5 * d)
+	# heavy vehicles answer the wheel more slowly
+	c.b.steering = move_toward(c.b.steering, turn, 2.8 * clampf(sqrt(1400.0 / c.b.mass), 0.35, 1.2) * d)
 	c.b.brake = brake
-	var grip := 3.0 if c == car or c.driver else 1.2
+	var grip := 3.0 if c.driver else 1.4
+	var drifting := c == car and drift_id >= 0
 	for i in 4:
-		c.wheels[i].wheel_friction_slip = grip * (0.4 if c.flat[i] else 1.0)
+		var slip := grip
+		if c == car:
+			slip = 2.7 if i < 2 else (0.75 if drifting else 2.1)  # rear lets go first
+		c.wheels[i].wheel_friction_slip = slip * (0.4 if c.flat[i] else 1.0)
+	if drifting:
+		c.b.engine_force *= 0.8
+		c.b.brake = c.b.mass * 0.004
+	# stay on the wheels and skid instead of tipping over
+	if c.wheels.any(func(w): return w.is_in_contact()):
+		var forward := c.b.global_basis.z
+		var lean := c.b.global_basis.x.y
+		c.b.apply_torque(forward * c.b.mass * (-lean * 16.0 - c.b.angular_velocity.dot(forward) * 3.0))
+	# body rolls outward in a bend
+	c.model.rotation.z = lerpf(c.model.rotation.z, clampf(speed * c.b.angular_velocity.y * 0.006, -0.09, 0.09), 6.0 * d)
 	var used := c == car or (c.driver and c.state != "out")
 	for i in 2:
 		var head: Array = c.lights["HeadlightL" if i == 0 else "HeadlightR"]
@@ -606,7 +708,11 @@ func _drive(c: Car, d: float) -> void:
 
 func _physics_process(d: float) -> void:
 	clock += d
-	_update_signals()
+	_burn(d)
+	if dents:
+		var next: Array = dents.pop_front()
+		if cars.has(next[0]):
+			_dent(next[0], next[1])
 	for c in cars:
 		_drive(c, d)
 	var me: Node3D = car.b if car else hero.b
@@ -614,6 +720,8 @@ func _physics_process(d: float) -> void:
 		var f := car.b.global_basis.z
 		yaw = lerp_angle(yaw, atan2(-f.x, -f.z), 2.0 * d)
 	else:
+		if stick.length() > 0.3 and preview >= 0 and hero.busy > 0.8:
+			hero.busy = 0.0
 		_walk(hero, Vector3(stick.x, 0, stick.y).rotated(Vector3.UP, yaw) * (9.0 if sprint else 6.0))
 		hero.b.position.x = clampf(hero.b.position.x, -31.0, 31.0)
 		hero.b.position.z = clampf(hero.b.position.z, -31.0, 31.0)
@@ -627,6 +735,12 @@ func _physics_process(d: float) -> void:
 			continue
 		var to := me.global_position - n.b.global_position
 		to.y = 0
+		if weapon > 0 and not car and not n.fight and to.length() < 7.0:
+			n.b.rotation.y = atan2(to.x, to.z)
+			if n.busy <= 0.0:
+				_act(n, "Hands Up")
+			n.busy -= d
+			continue
 		n.cool -= d
 		if n.fight and to.length() < 12.0:
 			var reach := 2.6 if car else 1.2
@@ -635,15 +749,13 @@ func _physics_process(d: float) -> void:
 				n.cool = 1.0
 				health -= 3.0 if car else 10.0
 				n.b.rotation.y = atan2(to.x, to.z)
-				var jab := create_tween()
-				jab.tween_property(n.model, "rotation:x", 0.35, 0.1)
-				jab.tween_property(n.model, "rotation:x", 0.0, 0.2)
+				_act(n, ["Punch", "Front Kick", "Punch Combo"].pick_random(), 0.9)
 		else:
 			n.fight = false
 			_walk(n, -to.normalized() * 5.0 if to.length() < 25.0 else Vector3.ZERO)
 			n.b.position.x = clampf(n.b.position.x, -31.0, 31.0)
 			n.b.position.z = clampf(n.b.position.z, -31.0, 31.0)
-	if health <= 0.0:
+	if health < 1.0:
 		if car:
 			_use_car()
 		health = 100.0
@@ -659,17 +771,17 @@ func _physics_process(d: float) -> void:
 	var goal := me.global_position + Vector3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch)) * dist
 	cam.position = cam.position.lerp(goal, minf(8.0 * d, 1.0))
 	cam.look_at(cam.position - (goal - me.global_position))
+	var range_now := cam.position.distance_to(me.global_position)
+	cam.near = maxf(0.5, range_now * 0.3)
+	sun.directional_shadow_max_distance = range_now * 1.45
 	shake = move_toward(shake, 0.0, 1.5 * d)
 	cam.position += Vector3(randf() - 0.5, randf() - 0.5, randf() - 0.5) * shake
 	note_time -= d
 	cooldown -= d
 	if fire_id >= 0 and weapon > 0 and not car and cooldown <= 0.0:
 		_shoot()
-	var hand := hero.rig.global_transform * hero.rig.get_bone_global_pose(hero.rig.find_bone("Hand_R")).origin
 	for i in holders.size():
 		holders[i].visible = weapon == i + 1 and not car
-		holders[i].global_position = hand + Vector3.UP * 0.08
-		holders[i].rotation.y = hero.b.rotation.y
 	beam.visible = night and car != null and (car.lights["HeadlightL"] + car.lights["HeadlightR"]).any(func(l): return l.emission_enabled)
 	if beam.visible:
 		beam.global_position = car.b.global_position + car.b.global_basis.z * 2.6 + Vector3.UP
@@ -722,9 +834,9 @@ func _breakables(map: Node) -> void:
 			var head := Vector3(full.position.x + 0.45 if post.x > 0.0 else full.end.x - 0.45, 4.9, post.z)
 			var light := OmniLight3D.new()
 			light.light_color = Color("ffc878")
-			light.light_energy = 2.0
+			light.light_energy = 1.7
 			light.omni_range = 11.0
-			var patch := _pool(Vector2(10, 10), Color(1.0, 0.75, 0.4, 0.3))
+			var patch := _pool(Vector2(10, 10), Color(1.0, 0.75, 0.4, 0.2))
 			for node in [[light, head], [patch, Vector3(head.x, 0.18, head.z)]]:
 				node[0].visible = false
 				m.add_child(node[0])
@@ -781,7 +893,7 @@ func _break(other: Node, push: Vector3) -> void:
 	other.queue_free()
 	if tag == 1:
 		var mat := m.mesh.surface_get_material(0)
-		for i in 7:
+		for i in 4:
 			var size := Vector3(randf_range(0.2, 0.7), 0.1, randf_range(0.1, 0.3))
 			var at := box.position + box.size * Vector3(randf(), randf(), randf())
 			var bit := _rigid(AABB(at - size / 2.0, size), 3.0)
@@ -810,10 +922,10 @@ func _repair() -> void:
 
 func _night() -> void:
 	night = not night
-	sun.light_energy = 0.22 if night else 0.8
+	sun.light_energy = 0.4 if night else 0.8
 	sun.light_color = Color("8fa8e0") if night else Color("fff1dc")
-	env.ambient_light_energy = 0.3 if night else 0.45
-	env.ambient_light_color = Color("5566a8") if night else Color("a9a3cc")
+	env.ambient_light_energy = 0.55 if night else 0.45
+	env.ambient_light_color = Color("6c7cb8") if night else Color("a9a3cc")
 	env.background_color = Color("101826") if night else Color("a6e07f")
 	for node in night_nodes:
 		if is_instance_valid(node):
@@ -824,6 +936,7 @@ func _night() -> void:
 		mat.emission_energy_multiplier = 3.0 if mat.resource_name == "fff2a0" else 0.8
 
 func _hit() -> void:
+	_act(hero, ["Punch", "Punch Combo", "Front Kick", "Roundhouse Kick"].pick_random(), 0.6)
 	for n in npcs:
 		if n.hp > 0 and n.b.position.distance_to(hero.b.position) < 1.8:
 			n.hp -= 1
@@ -831,10 +944,21 @@ func _hit() -> void:
 			n.b.position -= (hero.b.position - n.b.position).normalized() * 0.3
 			if n.hp == 0:
 				_knock(n)
+			else:
+				_act(n, "Hit Front", 0.5)
 
 func _jump() -> void:
 	if hero.vy == 0.0:
 		hero.vy = 6.0
+		_act(hero, "Running Jump" if stick.length() > 0.3 else "Jump In Place", 0.75)
+
+func _next_animation() -> void:
+	var clips := library.get_animation_list()
+	preview = (preview + 1) % clips.size()
+	_act(hero, clips[preview], maxf(library.get_animation(clips[preview]).length, 2.5))
+	note = "%d/%d  %s" % [preview + 1, clips.size(), clips[preview]]
+	note_time = hero.busy
+	menu.visible = false
 
 func _add_item(list: VBoxContainer, text: String, action: Callable) -> void:
 	var button := Button.new()
@@ -866,6 +990,7 @@ func _build_ui() -> void:
 	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	menu.add_child(list)
 	_add_item(list, "Change character", _next_hero)
+	_add_item(list, "Show next animation", _next_animation)
 	_add_item(list, "Flip / unstick car", _flip)
 	_add_item(list, "Repair car", _repair)
 	_add_item(list, "Blow up nearest car", _blow_nearest)
@@ -882,15 +1007,22 @@ func _flip() -> void:
 func _spawn(kind: String) -> void:
 	menu.visible = false
 	var me: Node3D = car.b if car else hero.b
-	var at := me.global_position + Vector3(-7 if me.global_position.x > 0 else 7, 0, 0)
-	at.y = 1.0
-	_car(kind, at, 0.0)
+	var length: float = {"city-bus": 12.0, "box-truck": 9.0, "delivery-van": 7.0}.get(kind, 6.0)
+	for r in [6.0, 9.0, 12.0, 16.0, 20.0]:
+		for k in 8:
+			var at: Vector3 = me.global_position + Vector3(sin(k * PI / 4.0), 0, cos(k * PI / 4.0)) * r
+			if absf(at.x) < 28.0 and absf(at.z) < 28.0 and _free(Vector3(at.x, 1.1, at.z), Vector3(length, 1.2, length), 0.0):
+				_car(kind, Vector3(at.x, 0.2, at.z), 0.0)
+				return
+	note = "NO ROOM FOR A %s HERE" % kind.to_upper()
+	note_time = 2.0
 
 func _next_hero() -> void:
 	hero_index = (hero_index + 1) % PEOPLE.size()
 	var old := hero
 	hero = _person(hero_index, old.b.position)
 	hero.b.visible = old.b.visible
+	_arm(hero)
 	hero.b.collision_layer = old.b.collision_layer
 	old.b.queue_free()
 
@@ -912,12 +1044,12 @@ func _hud() -> void:
 	if stick_id >= 0:
 		ui.draw_circle(stick_from, r, Color(1,1,1,0.2))
 		ui.draw_circle(stick_from + stick * r, r * 0.4, Color(1,1,1,0.6))
-	var labels := ["EXIT" if car else "CAR", "HIT" if weapon == 0 else "FIRE", "JUMP", "RUN", "GUN"]
+	var labels := ["EXIT" if car else "CAR", "DRIFT" if car else ("HIT" if weapon == 0 else "FIRE"), "JUMP", "RUN", "GUN"]
 	if not car:
 		ui.draw_string(font, Vector2(r, r * 0.9), "Weapon: %s" % GUNS[weapon][0], HORIZONTAL_ALIGNMENT_LEFT, -1, int(r * 0.26))
 	if note_time > 0.0:
 		ui.draw_string(font, Vector2(r, r * 1.3), note, HORIZONTAL_ALIGNMENT_LEFT, -1, int(r * 0.34), Color("ffd23a"))
-	for i in (1 if car else 5):
+	for i in (2 if car else 5):
 		ui.draw_circle(_button(i), r * 0.65, Color(0.9,0.6,0.1,0.8) if i == 3 and sprint else Color(0,0,0,0.45))
 		ui.draw_string(font, _button(i) + Vector2(-r, r * 0.12), labels[i], HORIZONTAL_ALIGNMENT_CENTER, r * 2, int(r * 0.33))
 
@@ -925,6 +1057,8 @@ func _input(e: InputEvent) -> void:
 	if e is InputEventScreenTouch:
 		if not e.pressed:
 			fingers.erase(e.index)
+			if e.index == drift_id:
+				drift_id = -1
 			if e.index == fire_id:
 				fire_id = -1
 			if e.index == stick_id:
@@ -934,6 +1068,8 @@ func _input(e: InputEvent) -> void:
 			return
 		elif e.position.distance_to(_button(0)) < ui.size.y * 0.12:
 			_use_car()
+		elif car and e.position.distance_to(_button(1)) < ui.size.y * 0.11:
+			drift_id = e.index
 		elif not car and e.position.distance_to(_button(1)) < ui.size.y * 0.11:
 			if weapon == 0:
 				_hit()
@@ -970,8 +1106,8 @@ func _aim(from: Vector3, reach: float) -> Vector3:
 	var forward := Vector3(sin(hero.b.rotation.y), 0, cos(hero.b.rotation.y))
 	var targets := []
 	for c in cars:
-		if not c.dead:
-			targets.append(c.b.global_position + Vector3.UP * randf_range(0.5, 0.9))
+		var middle := (c.xf * c.mesh.get_aabb()).get_center()
+		targets.append(c.b.global_transform * (middle + Vector3(0, randf_range(-0.35, 0.05), randf_range(-0.4, 0.4))))
 	for n in npcs:
 		if n.hp > 0:
 			targets.append(n.b.position + Vector3.UP * 1.1)
@@ -1024,7 +1160,9 @@ func _bullet(hit: Object, at: Vector3, damage: float, dir: Vector3) -> void:
 			n.hp -= 1 if damage < 10.0 else 2
 			n.fight = n.fight or randf() < 0.3
 			if n.hp <= 0:
-				_knock(n)
+				_knock(n, ["Death Backward", "Death Collapse", "Death Spin"].pick_random())
+			else:
+				_act(n, "Hit Front", 0.5)
 			return
 	if hit.has_meta("tag") and hit.get_meta("tag") == 1 and hit.collision_layer != 0:
 		hit.collision_layer = 0
@@ -1062,7 +1200,7 @@ func _shot_car(c: Car, at: Vector3, damage: float) -> void:
 	c.hp -= damage * factor
 	if c.hp <= 0.0 and zone == "FUEL TANK" and c.fire < 0.0:
 		c.fire = 1.0
-		c.flames.emitting = true
+		_ignite(c, 3)
 	note = "%s HIT   car %d" % [zone, maxi(0, int(c.hp))]
 	note_time = 1.2
 	_react(c)
@@ -1100,19 +1238,34 @@ func _explode(c: Car) -> void:
 	c.b.apply_central_impulse(Vector3.UP * c.b.mass * 5.0)
 	c.b.angular_velocity = Vector3(randf() - 0.5, randf() - 0.5, randf() - 0.5) * 3.0
 	_blast(c.b.global_position + Vector3.UP * 0.6, 8.0, 200.0)
+	_ignite(c, 5 - c.flames.size())
 	get_tree().create_timer(10.0).timeout.connect(func():
 		if is_instance_valid(c.b):
-			c.flames.emitting = false)
+			for flame in c.flames:
+				flame.emitting = false)
+	for i in randi_range(3, 5):
+		var spot := c.b.global_position + Vector3(randf_range(-4.5, 4.5), 0, randf_range(-4.5, 4.5))
+		var flame := _fx(Color(1.0, 0.45, 0.05, 0.8), randf_range(0.18, 0.34), 14, 0.7, 1.6)
+		add_child(flame)
+		flame.position = Vector3(spot.x, _ground(spot) + 0.1, spot.z)
+		flame.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+		flame.emission_sphere_radius = 0.5
+		flame.emitting = true
+		hazards.append([flame, randf_range(5.0, 10.0)])
 	get_tree().create_timer(25.0).timeout.connect(_clear_wreck.bind(c))
 
 # remove the wreck; traffic gets a fresh car in its lane
 func _clear_wreck(c: Car) -> void:
 	if not cars.has(c):
 		return
+	if c.traffic:
+		var entry := randi() % 4
+		if not _entry_free(entry, c):
+			get_tree().create_timer(2.0).timeout.connect(_clear_wreck.bind(c))
+			return
+		_send(_car(c.kind, Vector3(0, 0, 60), 0.0), entry, 0.0)
 	cars.erase(c)
 	c.b.queue_free()
-	if c.traffic:
-		_send(_car(c.kind, Vector3(0, 0, 60), 0.0), randi() % 4, 0.0)
 
 func _blast(at: Vector3, radius: float, power: float) -> void:
 	_play(boom_sound, at)
@@ -1126,15 +1279,10 @@ func _blast(at: Vector3, radius: float, power: float) -> void:
 		burst.position = at
 		burst.emitting = true
 		get_tree().create_timer(part[3] + 0.5).timeout.connect(burst.queue_free)
-	var glow := OmniLight3D.new()
-	glow.light_color = Color("ff9a30")
-	glow.light_energy = 10.0
-	glow.omni_range = radius * 2.0
-	add_child(glow)
-	glow.position = at + Vector3.UP
-	var fade := create_tween()
-	fade.tween_property(glow, "light_energy", 0.0, 0.6)
-	fade.tween_callback(glow.queue_free)
+	flash.omni_range = radius * 2.0
+	flash.position = at + Vector3.UP
+	flash.light_energy = 8.0
+	create_tween().tween_property(flash, "light_energy", 0.0, 0.6)
 	for c in cars:
 		var away: Vector3 = c.b.global_position - at
 		var force := 1.0 - maxf(0.0, away.length() - 2.5) / radius
@@ -1143,7 +1291,7 @@ func _blast(at: Vector3, radius: float, power: float) -> void:
 			c.b.apply_central_impulse((away.normalized() + Vector3.UP * 0.6) * c.b.mass * 7.0 * force)
 	for n in npcs:
 		if n.hp > 0 and n.b.position.distance_to(at) < radius * 0.8:
-			_knock(n)
+			_knock(n, "Death Blast Back")
 	if not car:
 		health -= maxf(0.0, 1.0 - hero.b.position.distance_to(at) / radius) * 80.0
 	for other in get_children():
@@ -1164,18 +1312,21 @@ func _blow_nearest() -> void:
 	menu.visible = false
 
 func _fx(colour: Color, size: float, amount: int, life: float, speed: float) -> CPUParticles3D:
-	var ball := SphereMesh.new()
-	ball.radius = size
-	ball.height = size * 2.0
-	ball.radial_segments = 8
-	ball.rings = 4
-	var paint := StandardMaterial3D.new()
-	paint.albedo_color = colour
-	paint.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	paint.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	ball.material = paint
+	var key := "%s %.1f" % [colour.to_html(), size]
+	if not fx_meshes.has(key):
+		var ball := SphereMesh.new()
+		ball.radius = size
+		ball.height = size * 2.0
+		ball.radial_segments = 8
+		ball.rings = 4
+		var paint := StandardMaterial3D.new()
+		paint.albedo_color = colour
+		paint.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		paint.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		ball.material = paint
+		fx_meshes[key] = ball
 	var p := CPUParticles3D.new()
-	p.mesh = ball
+	p.mesh = fx_meshes[key]
 	p.amount = amount
 	p.lifetime = life
 	p.direction = Vector3.UP
@@ -1264,7 +1415,11 @@ func _route(entry: int, turn: int) -> Curve3D:
 	return path
 
 func _send(c: Car, entry: int, along: float) -> void:
-	c.route = _route(entry, [0, 0, 1, 2].pick_random())
+	var bend: int = [0, 0, 1, 2].pick_random()
+	c.route = _route(entry, bend)
+	c.key = entry * 3 + bend
+	c.admitted = false
+	c.wait = 0.0
 	c.entry = entry
 	c.stop_at = 27.0 - (7.5 if entry < 2 else 11.5) - (c.xf * c.mesh.get_aabb()).size.z * 0.5
 	var at := c.route.sample_baked(along)
@@ -1279,19 +1434,16 @@ func _send(c: Car, entry: int, along: float) -> void:
 	c.traffic = true
 	c.state = "drive"
 
-func _green(entry: int) -> bool:
-	var t := fmod(clock, 20.0)
-	return t < 8.0 if entry < 2 else t >= 10.0 and t < 18.0
-
 # gas, steering and brake for a traffic driver
 func _steer(c: Car, d: float, speed: float) -> Vector3:
 	var at := c.b.global_position
 	var along := c.route.get_closest_offset(at)
+	c.along = along
 	if along > c.route.get_baked_length() - 2.0 or absf(at.x) > 30.0 or absf(at.z) > 30.0:
-		var entry := randi() % 4
-		var start := _route(entry, 0).sample_baked(0.0)
-		if cars.all(func(o): return o == c or o.b.global_position.distance_to(start) > 11.0):
-			_send(c, entry, 0.0)
+		for entry in _shuffled():
+			if _entry_free(entry, c):
+				_send(c, entry, 0.0)
+				break
 		return Vector3(0, 0, c.b.mass * 0.04)
 	var fwd := c.b.global_basis.z
 	var to := c.route.sample_baked(along + 2.5 + absf(speed) * 0.3) + c.detour - at
@@ -1302,34 +1454,50 @@ func _steer(c: Car, d: float, speed: float) -> Vector3:
 	var soon := c.route.sample_baked(along + 7.0) - c.route.sample_baked(along + 6.0)
 	if now.angle_to(soon) > 0.2:
 		cruise = minf(cruise, 5.0)
-	var gap := c.stop_at - along
-	var red := gap > -0.5 and gap < 22.0 and not _green(c.entry) and c.state != "flee"
-	if red:
-		cruise = minf(cruise, maxf(0.0, gap) * 0.8)
 	c.think -= d
 	c.detour_t -= d
 	if c.detour_t <= 0.0:
 		c.detour = Vector3.ZERO
 	if c.think <= 0.0:
-		c.think = randf_range(0.15, 0.35)  # human reaction time
-		c.allowed = _look_ahead(c, along, speed)
+		c.think = randf_range(0.06, 0.14)  # human reaction time
+		if randf() < 0.002:
+			c.think = 0.7  # now and then a driver is distracted
+		else:
+			c.allowed = _look(c, maxf(speed, 0.0))
 		_dodge(c)
 	cruise = minf(cruise, c.allowed)
+	var gate := c.stop_at - along
+	if along > c.stop_at + 21.0:
+		c.admitted = false
+	elif not c.admitted and gate < 3.0 + speed * speed / 7.0:
+		if gate < -1.0 or _may_go(c):
+			c.admitted = true
+		else:
+			cruise = minf(cruise, sqrt(8.0 * maxf(0.0, gate - 0.3)))
 	var up := Vector3.UP * 0.8
 	if c.back > 0.0:
 		c.back -= d
-		if not _clear(c, at + up, at - fwd * 4.5 + up):
+		if not _free(at - fwd * (c.half + 1.7) + up, Vector3(2.1, 1.0, 3.0), c.b.rotation.y, c.b) or cars.any(func(o): return o != c and o.b.linear_velocity.length() > 2.0 and o.b.global_position.distance_to(at - fwd * 6.0) < 5.0):
 			c.back = 0.0
 			return Vector3(0, 0, c.b.mass * 0.05)
-		return Vector3(-0.45, -turn, 0)
+		return Vector3(-0.4, -turn * 0.3, 0)
 	if cruise < 0.6:
 		c.wait += d
-		if not red and c.wait > c.patience:
+		# hopelessly stuck and far from the player: move on, like city traffic
+		var me: Node3D = car.b if car else hero.b
+		if c.wait > 15.0 and at.distance_to(me.global_position) > 16.0:
+			for entry in _shuffled():
+				if _entry_free(entry, c):
+					_send(c, entry, 0.0)
+					break
+		# two drivers stopped nose to nose: one backs up
+		if c.wait > 5.0 and c.blocker != null and c.blocker.blocker == c and c.get_instance_id() < c.blocker.get_instance_id():
+			c.wait = 0.0
+			c.back = 1.2
+		elif c.wait > c.patience and c.blocker != null and not c.blocker.driver:
 			c.wait = 0.0
 			c.patience = randf_range(3.0, 7.0)
-			if not _find_way(c):
-				c.allowed = 3.0  # edge forward
-				c.think = 1.2
+			_find_way(c)  # only parked cars and wrecks are driven around
 		return Vector3(0, turn, c.b.mass * 0.05)
 	c.wait = 0.0
 	c.stuck = c.stuck + d if absf(speed) < 0.6 else 0.0
@@ -1339,24 +1507,64 @@ func _steer(c: Car, d: float, speed: float) -> Vector3:
 	return Vector3(clampf((cruise - speed) * 0.3, 0.0, 0.8), turn, c.b.mass * 0.03 if speed > cruise + 1.5 else 0.0)
 
 # how fast is safe, given where everyone will be
-func _look_ahead(c: Car, along: float, speed: float) -> float:
-	var half := (c.xf * c.mesh.get_aabb()).size.z * 0.5
-	var others := []
+# first body on the road ahead: how fast is still safe
+func _look(c: Car, speed: float) -> float:
+	var bodies := []
 	for o in cars:
-		if o != c:
-			others.append([o.b.global_position, o.b.linear_velocity, 2.4])
+		if o == c:
+			continue
+		var axis := o.b.global_basis.z
+		var reach := maxf(o.half - 1.0, 0.0)
+		var steps := int(ceil(reach / 1.3))
+		for k in range(-steps, steps + 1):
+			bodies.append([o.b.global_position + axis * (reach * k / maxf(steps, 1.0)), 2.1, o])
 	for n in npcs:
 		if n.hp > 0:
-			others.append([n.b.position, n.b.velocity, 1.4])
+			bodies.append([n.b.position, 1.4, null])
 	if not car:
-		others.append([hero.b.position, hero.b.velocity, 1.4])
-	for s in [1.5, 4.0, 6.5, 9.0, 11.5, 14.0]:
-		var spot_on := c.route.sample_baked(along + half + s) + c.detour
-		for o in others:
-			var later: Vector3 = o[0] + o[1] * (s / maxf(absf(speed), 4.0))
-			if later.distance_to(spot_on) < o[2] or o[0].distance_to(spot_on) < o[2]:
-				return maxf(0.0, (s - 3.0) * 1.1)
+		bodies.append([hero.b.position, 1.4, null])
+	c.blocker = null
+	var s := 1.5
+	while s <= c.half + 5.0 + speed * speed / 7.0:
+		var spot := c.route.sample_baked(c.along + s) + c.detour
+		for body in bodies:
+			var at: Vector3 = body[0]
+			if Vector2(at.x - spot.x, at.z - spot.z).length() < body[1]:
+				c.blocker = body[2]
+				return sqrt(8.0 * maxf(0.0, s - c.half - 1.8))
+		s += 1.2
 	return 99.0
+
+# do two paths through the crossing touch?
+func _conflict(a: int, b: int) -> bool:
+	var key := a * 100 + b
+	if not conflicts.has(key):
+		var found := false
+		var first := _route(a / 3, a % 3).get_baked_points()
+		var second := _route(b / 3, b % 3).get_baked_points()
+		for p in first:
+			if absf(p.x) < 10.5 and absf(p.z) < 7.0:
+				for q in second:
+					if p.distance_to(q) < 2.8:
+						found = true
+		conflicts[key] = found
+	return conflicts[key]
+
+# like a four-way stop: enter only if nobody inside is on a crossing path
+func _may_go(c: Car) -> bool:
+	# do not block the box: the way out must be clear first
+	var way_out := c.route.sample_baked(c.stop_at + 19.0)
+	for o in cars:
+		if o != c and o.b.linear_velocity.length() < 1.0 and o.b.global_position.distance_to(way_out) < o.half + 3.0:
+			return false
+	for o in cars:
+		if o == c or not o.traffic or not o.driver or o.entry == c.entry or not _conflict(c.key, o.key):
+			continue
+		if o.admitted:
+			return false
+		if o.allowed > 1.0 and o.wait > c.wait + 0.4 and o.stop_at - o.along < 3.0:
+			return false  # they were here first
+	return true
 
 # someone coming fast: most drivers swerve, brake or speed up
 func _dodge(c: Car) -> void:
@@ -1377,58 +1585,10 @@ func _dodge(c: Car) -> void:
 	var left := Vector3.UP.cross(fwd)
 	var shift := left * (-3.3 if rel.dot(left) > 0.0 else 3.3)
 	var up := Vector3.UP * 0.8
-	if _clear(c, c.b.global_position + up, c.b.global_position + shift + up):
+	if _lane_free(c, shift):
 		c.detour = shift
 		c.detour_t = 1.6
 	c.allowed = 18.0 if rel.dot(fwd) < 0.0 else 2.0
-
-func _traffic_lights() -> void:
-	var posts := [[Vector3(-10.4, 0, -4.8), Vector3.BACK], [Vector3(10.4, 0, 4.8), Vector3.FORWARD], [Vector3(-11.6, 0, 5.2), Vector3.RIGHT], [Vector3(11.6, 0, -5.2), Vector3.LEFT]]
-	var lines := [[Vector3(-5.5, 0, -7.5), Vector3(7.6, 0.02, 0.35)], [Vector3(5.5, 0, 7.5), Vector3(7.6, 0.02, 0.35)], [Vector3(-11.5, 0, 2), Vector3(0.35, 0.02, 3.8)], [Vector3(11.5, 0, -2), Vector3(0.35, 0.02, 3.8)]]
-	for i in 4:
-		_box(lines[i][0] + Vector3.UP * 0.035, lines[i][1], Color("e8e8e0"))
-		var at: Vector3 = posts[i][0]
-		var din: Vector3 = posts[i][1]
-		_box(at + Vector3.UP * 1.6, Vector3(0.18, 3.2, 0.18), Color("33383c"))
-		_box(at + Vector3.UP * 3.55, Vector3(0.45, 1.15, 0.45), Color("1c1f22"))
-		var lamps := []
-		for k in 3:
-			var colour: Color = [Color("ff2a1a"), Color("ffc21a"), Color("22e04a")][k]
-			var lamp := _box(at + Vector3.UP * (3.9 - k * 0.35) - din * 0.24, Vector3(0.26, 0.26, 0.26), colour)
-			lamp.material_override = lamp.mesh.material
-			lamps.append(lamp.mesh.material)
-		signals.append([i, lamps])
-		var solid := StaticBody3D.new()
-		var shape := CollisionShape3D.new()
-		var cube := BoxShape3D.new()
-		cube.size = Vector3(0.3, 2.0, 0.3)
-		shape.shape = cube
-		solid.add_child(shape)
-		solid.position = at + Vector3.UP
-		add_child(solid)
-
-func _box(at: Vector3, size: Vector3, colour: Color) -> MeshInstance3D:
-	var cube := BoxMesh.new()
-	cube.size = size
-	var paint := StandardMaterial3D.new()
-	paint.albedo_color = colour
-	cube.material = paint
-	var block := MeshInstance3D.new()
-	block.mesh = cube
-	add_child(block)
-	block.position = at
-	return block
-
-func _update_signals() -> void:
-	var t := fmod(clock, 20.0)
-	for s in signals:
-		var phase := t if s[0] < 2 else fmod(t + 10.0, 20.0)
-		var on := 2 if phase < 8.0 else (1 if phase < 10.0 else 0)
-		for k in 3:
-			var paint: StandardMaterial3D = s[1][k]
-			paint.emission_enabled = k == on
-			paint.emission = paint.albedo_color
-			paint.emission_energy_multiplier = 2.5
 
 # soft patch of light on the ground (cheap, and works for any number of cars)
 func _pool(size: Vector2, colour: Color) -> MeshInstance3D:
@@ -1464,6 +1624,7 @@ func _split_lights(c: Car) -> void:
 		if name != "Headlight" and name != "Taillight":
 			out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, data)
 			out.surface_set_material(out.get_surface_count() - 1, mat)
+			c.data.append(data)
 			continue
 		var verts: PackedVector3Array = data[Mesh.ARRAY_VERTEX]
 		var normals: PackedVector3Array = data[Mesh.ARRAY_NORMAL]
@@ -1486,6 +1647,7 @@ func _split_lights(c: Car) -> void:
 			part[Mesh.ARRAY_VERTEX] = v
 			part[Mesh.ARRAY_NORMAL] = n
 			out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, part)
+			c.data.append(part)
 			out.surface_set_material(out.get_surface_count() - 1, mat)
 			var lamp = mat.duplicate()
 			lamp.emission_enabled = true
@@ -1496,3 +1658,131 @@ func _split_lights(c: Car) -> void:
 	c.mesh.mesh = out
 	for m in made:
 		c.mesh.set_surface_override_material(m[0], m[1])
+
+func _ignite(c: Car, count: int) -> void:
+	for i in count:
+		var verts: PackedVector3Array = c.data[0][Mesh.ARRAY_VERTEX]
+		var at: Vector3 = c.xf * verts[randi() % verts.size()]
+		var flame := _fx(Color(1.0, 0.5, 0.08, 0.85), randf_range(0.16, 0.32), 12, 0.6, 1.8)
+		flame.position = at
+		c.b.add_child(flame)
+		flame.emitting = true
+		c.flames.append(flame)
+
+# ground fires burn whatever stands in them, then die out
+func _burn(d: float) -> void:
+	for h in hazards.duplicate():
+		h[1] -= d
+		var at: Vector3 = h[0].position
+		if h[1] <= 0.0:
+			h[0].queue_free()
+			hazards.erase(h)
+			continue
+		if not car and hero.b.position.distance_to(at) < 1.0:
+			health -= 15.0 * d
+		for c in cars:
+			if not c.dead and c.b.global_position.distance_to(at) < 1.8:
+				c.hp -= 25.0 * d
+
+# arms reach forward and hold the gun
+class GunPose extends SkeletonModifier3D:
+	var game: Node3D
+
+	func _point(sk: Skeleton3D, bone: String, child: String, way: Vector3) -> void:
+		var b := sk.find_bone(bone)
+		var pose := sk.get_bone_global_pose(b)
+		var now := (sk.get_bone_global_pose(sk.find_bone(child)).origin - pose.origin).normalized()
+		var want := (sk.global_basis.inverse() * way).normalized()
+		var turned := Basis(Quaternion(now, want)) * pose.basis.orthonormalized()
+		var parent := sk.get_bone_global_pose(sk.get_bone_parent(b)).basis.orthonormalized()
+		sk.set_bone_pose_rotation(b, (parent.inverse() * turned).get_rotation_quaternion())
+
+	func _process_modification_with_delta(_delta: float) -> void:
+		var weapon: int = game.weapon
+		if weapon == 0 or game.car:
+			return
+		var sk := get_skeleton()
+		var turn: float = game.hero.b.rotation.y
+		var f := Vector3(sin(turn), 0, cos(turn))
+		var r := f.cross(Vector3.UP)
+		var u := Vector3.UP
+		var arms: Array
+		if weapon == 1:
+			arms = [f - u * 0.15 - r * 0.15, f - r * 0.1, f * 0.8 - u * 0.3 + r * 0.45, f + r * 0.5]
+		elif weapon == 4:
+			arms = [f * 0.3 + r * 0.5 - u * 0.5, f * 0.5 + u * 0.8 - r * 0.2, f * 0.8 + r * 0.45, f + r * 0.4 + u * 0.3]
+		else:
+			arms = [f * 0.2 - u * 0.9, f - r * 0.2 + u * 0.1, f * 0.6 - u * 0.5 + r * 0.4, f + r * 0.4 + u * 0.1]
+		_point(sk, "RightArm", "RightForeArm", arms[0])
+		_point(sk, "RightForeArm", "RightHand", arms[1])
+		_point(sk, "LeftArm", "LeftForeArm", arms[2])
+		_point(sk, "LeftForeArm", "LeftHand", arms[3])
+		var held: Node3D = game.holders[weapon - 1]
+		var grip := sk.global_transform * sk.get_bone_global_pose(sk.find_bone("RightHand")).origin
+		if weapon == 4:
+			grip = sk.global_transform * sk.get_bone_global_pose(sk.find_bone("RightArm")).origin + u * 0.16
+		held.global_position = grip + u * 0.06 + f * 0.05
+		held.rotation = Vector3(0, turn, 0)
+
+func _arm(p: Person) -> void:
+	var pose := GunPose.new()
+	pose.game = self
+	p.rig.add_child(pose)
+
+# a headlight beam: narrow at the lamp, wide and faint far away
+func _beam() -> MeshInstance3D:
+	if not beam_paint:
+		var img := Image.create(64, 128, false, Image.FORMAT_RGBA8)
+		for y in 128:
+			var v := y / 127.0
+			for x in 64:
+				var side := clampf(1.0 - absf(x / 31.5 - 1.0) / lerpf(0.2, 1.0, v), 0.0, 1.0)
+				var a := pow(side, 1.3) * smoothstep(0.0, 0.06, v) * pow(1.0 - v, 1.2) * 0.55
+				img.set_pixel(x, y, Color(1.0, 0.93, 0.72, a))
+		beam_paint = StandardMaterial3D.new()
+		beam_paint.albedo_texture = ImageTexture.create_from_image(img)
+		beam_paint.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		beam_paint.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		beam_paint.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var sheet := PlaneMesh.new()
+	sheet.size = Vector2(3.0, 11.0)
+	sheet.material = beam_paint
+	var patch := MeshInstance3D.new()
+	patch.mesh = sheet
+	patch.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return patch
+
+# is it safe to move across: no body there and nobody arriving
+func _lane_free(c: Car, shift: Vector3) -> bool:
+	var fwd := c.b.global_basis.z
+	for i in range(-1, 7):
+		var spot := c.b.global_position + shift + fwd * (i * 2.0)
+		for o in cars:
+			if o != c and (o.b.global_position.distance_to(spot) < o.half + 1.2 or (o.b.global_position + o.b.linear_velocity * 1.2).distance_to(spot) < o.half + 1.2):
+				return false
+	return _free(c.b.global_position + shift + Vector3.UP, Vector3(2.0, 1.0, c.half * 2.0), c.b.rotation.y, c.b)
+
+func _free(at: Vector3, size: Vector3, turn: float, skip: CollisionObject3D = null) -> bool:
+	var cube := BoxShape3D.new()
+	cube.size = size
+	var query := PhysicsShapeQueryParameters3D.new()
+	query.shape = cube
+	query.transform = Transform3D(Basis(Vector3.UP, turn), at)
+	query.collision_mask = 1
+	if skip:
+		query.exclude = [skip.get_rid()]
+	return get_world_3d().direct_space_state.intersect_shape(query, 1).is_empty()
+
+func _shuffled() -> Array:
+	var order := [0, 1, 2, 3]
+	order.shuffle()
+	return order
+
+# a lane entrance is free when no car is near and nothing lies in the lane
+func _entry_free(entry: int, skip: Car) -> bool:
+	var path := _route(entry, 0)
+	var start := path.sample_baked(0.0)
+	var way := path.sample_baked(1.0) - start
+	if not cars.all(func(o): return o == skip or o.b.global_position.distance_to(start) > 10.0):
+		return false
+	return _free(start + Vector3.UP, Vector3(2.4, 1.0, 8.0), atan2(way.x, way.z), skip.b)
